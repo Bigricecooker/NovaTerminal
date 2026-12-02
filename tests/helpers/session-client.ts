@@ -27,7 +27,8 @@ export function sessionHarness(t: TestContext, directory?: string) {
     return {
       postMessage: (message) => {
         if (typeof message !== 'object' || message === null) throw new Error('Invalid test worker message')
-        if (!child.connected || !child.send(message, (error) => { if (error) child.kill() })) throw new Error('Test worker unavailable')
+        if (!child.connected) throw new Error('Test worker unavailable')
+        child.send(message, (error) => { if (error) child.kill() })
       },
       kill: () => child.kill(),
       on: (_event, listener) => {

@@ -106,10 +106,17 @@ app.once('browser-window-created', (_event, window) => {
       dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] })
       await click('上传文件')
       await wait(inPanel('?.textContent.includes("已取消文件选择")'))
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [source] })
+      dialog.showOpenDialog = async () => {
+        remote.names(Array.from({ length: 1003 }, (_, i) => `extra-${i}`))
+        return { canceled: false, filePaths: [source] }
+      }
       await click('上传文件')
-      await wait(inPanel('?.textContent.includes("上传完成")'))
+      await wait(inPanel('?.textContent.includes("文件已上传，但目录未刷新")'))
+      assert.ok(await evaluate(inPanel('?.textContent.includes("上传完成")')))
       assert.deepEqual(remote.files.get('/home/test/upload.bin'), content)
+      remote.names([])
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [source] })
+      await click('刷新')
       await wait(inPanel(`?.querySelector('button[aria-label="下载 upload.bin"]')?.disabled === false`))
       dialog.showSaveDialog = async (_window, options) => { assert.equal(options.defaultPath, 'upload.bin'); return { canceled: false, filePath: destination } }
       await evaluate('document.querySelector(\'button[aria-label="下载 upload.bin"]\').click()')

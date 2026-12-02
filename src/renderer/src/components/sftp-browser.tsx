@@ -41,10 +41,14 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
       else {
         setMessage(result ? `${operation === 'upload' ? '上传' : '下载'}完成：${result.name}` : '已取消文件选择。')
         if (result && operation === 'upload') {
-          const listing = await api.list(sessionId, target)
-          if (mounted.current && listing.kind === 'directory') {
-            setDirectory((current) => current && { ...listing, requestedPath: current.requestedPath })
-            setPath(listing.path)
+          try {
+            const listing = await api.list(sessionId, target)
+            if (mounted.current && listing.kind === 'directory') {
+              setDirectory((current) => current && { ...listing, requestedPath: current.requestedPath })
+              setPath(listing.path)
+            }
+          } catch {
+            if (mounted.current) setError('文件已上传，但目录未刷新。可点击“刷新”重试。')
           }
         }
       }

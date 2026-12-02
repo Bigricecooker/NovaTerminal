@@ -8,15 +8,18 @@ import { createKnownHosts, type KnownHosts } from './known-hosts.ts'
 import { createSshSession, type SshSession } from './ssh-session.ts'
 import { resolveLocalShell } from './local-shell.ts'
 import { sftpRequest, type SftpEvent } from '../shared/sftp.ts'
+import { parseDesktopMessage, type InputResult } from '../shared/terminal-input.ts'
+import { createPtyInput } from './pty-input.ts'
 
 export type WorkerTransport = {
-  send: (message: ServerMessage | SftpEvent, callback: (error: Error | null) => void) => void
+  send: (message: ServerMessage | SftpEvent | InputResult, callback: (error: Error | null) => void) => void
   onMessage: (callback: (message: unknown) => void) => void
   onDisconnect: (callback: () => void) => void
 }
 
 export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHosts = createKnownHosts()): void {
   let pty: IPty | undefined
+  let ptyInput: ReturnType<typeof createPtyInput> | undefined
   let ssh: SshSession | undefined
   let subscriptions: IDisposable[] = []
   let pending = 0
@@ -25,7 +28,7 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
   let ending = false
   let lastAck = Date.now()
 
-  function send(message: ServerMessage | SftpEvent, callback?: () => void) {
+  function send(message: ServerMessage | SftpEvent | InputResult, callback?: () => void) {
     transport.send(message, (error) => {
       if (error) shutdown()
       else callback?.()
@@ -37,6 +40,7 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
     finished = true
     clearInterval(watchdog)
     const closing = ssh?.close()
+    ptyInput?.close()
     for (const subscription of subscriptions) subscription.dispose()
     subscriptions = []
     try { pty?.resume(); pty?.kill() } catch { /* The shell may already have exited. */ }
@@ -65,8 +69,20 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
       return
     }
     if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'sftp-cancel') { ssh?.cancelSftp(); return }
+    if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'input-batch') {
+      if (!('requestId' in raw) || typeof raw.requestId !== 'number' || !Number.isSafeInteger(raw.requestId)
+        || !('messages' in raw)) { fail('终端收到无效消息。'); return }
+      const messages = parseDesktopMessage(JSON.stringify(raw.messages))
+      if (!Array.isArray(messages)) { fail('终端收到无效消息。'); return }
+      const data = Buffer.concat(messages.map((message) => Buffer.from(message.data, message.binary ? 'latin1' : 'utf8')))
+      try {
+        const accepted = (ssh ?? ptyInput)?.writeInput(data) ?? false
+        send({ type: 'input-result', requestId: raw.requestId, accepted })
+      } catch { fail('无法写入终端，会话已关闭。') }
+      return
+    }
     const message = parseClientMessage(JSON.stringify(raw))
-    if (!message || (message.type !== 'start' && !pty && !ssh)) { fail('终端收到无效消息。'); return }
+    if (!message || message.type === 'input' || (message.type !== 'start' && !pty && !ssh)) { fail('终端收到无效消息。'); return }
     try {
       if (ssh) { ssh.handle(message); return }
       switch (message.type) {
@@ -93,6 +109,7 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
             useConptyDll: windows,
           })
           pty = terminal
+          ptyInput = createPtyInput(terminal, () => fail('无法写入本地终端，会话已关闭。'))
           send({ type: 'ready', shell: shell.label })
           subscriptions = [
             terminal.onData((data) => {
@@ -115,7 +132,6 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
           ]
           break
         }
-        case 'input': pty?.write(message.binary ? Buffer.from(message.data, 'latin1') : message.data); break
         case 'resize': pty?.resize(message.cols, message.rows); break
         case 'clear': pty?.clear(); break
         case 'ack':

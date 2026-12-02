@@ -26,6 +26,18 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
         if (error) reject(error); else resolve(value)
       })
     })
+    const finishTransfer = async (transfer: Promise<void>) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let onAbort = () => {}
+      const deadline = new Promise<never>((_resolve, reject) => {
+        // ssh2 destroys streams only after the peer acknowledges the file CLOSE.
+        onAbort = () => { timer = setTimeout(() => reject(signal.reason), 1_000) }
+        if (signal.aborted) onAbort()
+        else signal.addEventListener('abort', onAbort, { once: true })
+      })
+      try { await Promise.race([transfer, deadline]) }
+      finally { clearTimeout(timer); signal.removeEventListener('abort', onAbort) }
+    }
     touch()
     try {
       sftp = await call<SFTPWrapper>((callback) => client.sftp((error, channel) => {
@@ -96,7 +108,7 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
           const temp = posix.join(directory, `.novaterminal-${randomUUID()}.part`)
           const handle = await call<Buffer>((callback) => channel.open(temp, 'wx', 0o600, callback))
           temporary = temp; remoteTemporary = true
-          await pipeline(file.createReadStream({ highWaterMark: 65_536, autoClose: true }), meter(total), channel.createWriteStream(temp, { handle, autoClose: true, highWaterMark: 65_536 }), { signal })
+          await finishTransfer(pipeline(file.createReadStream({ highWaterMark: 65_536, autoClose: true }), meter(total), channel.createWriteStream(temp, { handle, autoClose: true, highWaterMark: 65_536 }), { signal }))
           signal.throwIfAborted()
           // SFTP v3 RENAME refuses existing targets; do not use the overwriting POSIX extension.
           await call<void>((callback) => channel.rename(temp, destination, callback))
@@ -112,7 +124,7 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
         const file = await open(temp, 'wx', 0o600)
         temporary = temp
         try {
-          await pipeline(channel.createReadStream(request.path, { highWaterMark: 65_536 }), meter(total), file.createWriteStream({ autoClose: true, highWaterMark: 65_536 }), { signal })
+          await finishTransfer(pipeline(channel.createReadStream(request.path, { highWaterMark: 65_536 }), meter(total), file.createWriteStream({ autoClose: true, highWaterMark: 65_536 }), { signal }))
         } finally { await file.close() }
         signal.throwIfAborted()
         await link(temp, localPath)

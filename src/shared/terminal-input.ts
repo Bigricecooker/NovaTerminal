@@ -2,7 +2,9 @@ import { MAX_INPUT, parseClientMessage, type ClientMessage } from './terminal-pr
 import { MAX_PASTE } from './terminal-interactions.ts'
 
 export const MAX_PENDING_INPUT = 131_072
+export const MAX_QUEUED_INPUT_BYTES = 262_144
 export type InputMessage = Extract<ClientMessage, { type: 'input' }>
+export type InputResult = { type: 'input-result'; requestId: number; accepted: boolean }
 export type DesktopMessage = ClientMessage | InputMessage[]
 
 export function parseDesktopMessage(raw: string): DesktopMessage | null {

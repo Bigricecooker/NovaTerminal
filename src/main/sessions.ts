@@ -16,6 +16,7 @@ export type SessionProcess = {
 type Session = {
   owner: number; worker?: SessionProcess; started: boolean; pending: number
   inputAt: number; inputCount: number; timer: ReturnType<typeof setTimeout>
+  inputs: Map<number, (accepted: boolean) => void>
   ssh?: boolean; ready?: boolean
   file?: { requestId: string; resolve: (result: SftpResult) => void; reject: (error: Error) => void }
 }
@@ -25,6 +26,7 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
   const slots = new Set<string>()
   // Closing workers retain their slot until exit, including native resource teardown.
   const workers = new Set<SessionProcess>()
+  let nextInput = 0
   const close = (id: string) => {
     const current = sessions.get(id)
     if (!current) return
@@ -32,6 +34,8 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
     clearTimeout(current.timer)
     current.file?.reject(new Error('SSH 会话已关闭，文件操作已取消。'))
     delete current.file
+    for (const settle of current.inputs.values()) settle(false)
+    current.inputs.clear()
     const worker = current.worker
     if (!worker) { slots.delete(id); deliver(current.owner, { id, closed: true }); return }
     try { worker.postMessage({ type: 'close' }) } catch { /* Worker already exited. */ }
@@ -55,10 +59,19 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
     if (Date.now() - current.inputAt >= 1_000) { current.inputAt = Date.now(); current.inputCount = 0 }
     const count = messages.reduce((total, message) => total + message.data.length, 0)
     // Reserve the whole paste before forwarding its first chunk, including bracket markers.
-    if (current.inputCount + count > 131_072) return false
+    const worker = current.worker
+    if (!worker || !current.ready || current.inputs.size >= 128 || current.inputCount + count > 131_072) return false
     current.inputCount += count
-    try { for (const message of messages) current.worker?.postMessage(message); return true }
-    catch { fail(id, '终端传输已关闭。'); return false }
+    const reservedAt = current.inputAt
+    const requestId = ++nextInput
+    return new Promise<boolean>((resolve) => {
+      current.inputs.set(requestId, (accepted) => {
+        if (!accepted && current.inputAt === reservedAt) current.inputCount -= count
+        resolve(accepted)
+      })
+      try { worker.postMessage({ type: 'input-batch', requestId, messages }) }
+      catch { fail(id, '终端传输已关闭。') }
+    })
   }
   const activate = (id: string, current: Session) => {
     const worker = spawn()
@@ -72,6 +85,14 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
     })
     worker.on('message', (raw) => {
       if (!sessions.has(id)) return
+      if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'input-result') {
+        if ('requestId' in raw && typeof raw.requestId === 'number' && 'accepted' in raw && typeof raw.accepted === 'boolean') {
+          const settle = current.inputs.get(raw.requestId)
+          current.inputs.delete(raw.requestId)
+          settle?.(raw.accepted)
+        }
+        return
+      }
       if (sftpEvent(raw)) {
         const file = current.file
         if (!file || file.requestId !== raw.requestId) return
@@ -100,7 +121,7 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
       const id = randomUUID()
       slots.add(id)
       const current: Session = {
-        owner, started: false, pending: 0, inputAt: Date.now(), inputCount: 0,
+        owner, started: false, pending: 0, inputAt: Date.now(), inputCount: 0, inputs: new Map(),
         timer: setTimeout(() => fail(id, '终端启动超时。'), 10_000),
       }
       sessions.set(id, current)

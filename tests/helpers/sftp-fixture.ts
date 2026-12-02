@@ -10,6 +10,7 @@ export async function sftpFixture() {
   const directories = new Set(['/', '/home', '/home/test', '/home/test/empty'])
   let slow = false
   let nextDirectoryGate: Promise<void> | undefined
+  let nextFileCloseGate: Promise<void> | undefined
   let supported = true
   let extraNames: string[] = []
   let authentications = 0
@@ -93,7 +94,16 @@ export async function sftpFixture() {
           if (slow) setTimeout(() => { if (!closed) channel.status(id, status.OK) }, 150)
           else channel.status(id, status.OK)
         })
-        channel.on('CLOSE', (id, handle) => { handles.delete(handle.toString()); channel.status(id, status.OK) })
+        channel.on('CLOSE', (id, handle) => {
+          const resource = handles.get(handle.toString())
+          handles.delete(handle.toString())
+          const reply = () => { if (!closed) channel.status(id, status.OK) }
+          if (resource && !resource.directory && nextFileCloseGate) {
+            const gate = nextFileCloseGate
+            nextFileCloseGate = undefined
+            void gate.then(reply)
+          } else reply()
+        })
         channel.on('REMOVE', (id, path) => { files.delete(pathOf(path)); channel.status(id, status.OK) })
         channel.on('RENAME', (id, source, destination) => {
           const from = pathOf(source), to = pathOf(destination), data = files.get(from)
@@ -111,6 +121,7 @@ export async function sftpFixture() {
     port: address.port, files, shells,
     authCount: () => authentications, channelCount: () => channels,
     holdNextDirectory: (gate: Promise<void>) => { nextDirectoryGate = gate },
+    holdNextFileClose: (gate: Promise<void>) => { nextFileCloseGate = gate },
     slow: (value: boolean) => { slow = value }, supported: (value: boolean) => { supported = value }, names: (value: string[]) => { extraNames = value },
     close: async () => { for (const connection of connections) connection.end(); await new Promise<void>((resolve) => server.close(() => resolve())) },
   }

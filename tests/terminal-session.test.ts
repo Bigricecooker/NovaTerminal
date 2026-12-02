@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { HIGH_WATER } from '../src/shared/terminal-protocol.ts'
+import { terminalInputChunks } from '../src/shared/terminal-input.ts'
 import { sessionHarness } from './helpers/session-client.ts'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -86,6 +87,20 @@ test('pauses output until render acknowledgements then resumes', { timeout: 25_0
   client.acknowledge()
   await client.wait(() => client.output().includes('FLOW_DONE'))
   assert.ok(client.output().length > 400_000)
+})
+
+test('a busy Unix PTY refuses a whole paste and resumes after stdin drains', { skip: process.platform === 'win32', timeout: 15_000 }, async (t) => {
+  const client = await connect(t)
+  await client.start()
+  await client.send({ type: 'input', data: "stty -icanon -echo; printf 'INPUT_%s\\n' BLOCKED; sleep 2; head -c 180000 >/dev/null; stty sane; printf 'INPUT_%s\\n' DRAINED\r" })
+  await client.wait(() => client.output().includes('INPUT_BLOCKED'))
+  const batch = JSON.stringify(Array.from(terminalInputChunks('字'.repeat(60_000)), (data) => ({ type: 'input', data })))
+  assert.equal(await client.sendRaw(batch), true)
+  assert.equal(await client.sendRaw(batch), false)
+  assert.equal(client.isOpen(), true)
+  await client.wait(() => client.output().includes('INPUT_DRAINED'))
+  assert.equal(await client.send({ type: 'input', data: "printf 'INPUT_%s\\n' RESUMED\r" }), true)
+  await client.wait(() => client.output().includes('INPUT_RESUMED'))
 })
 
 test('disconnect kills the shell and a new connection starts a fresh session', { timeout: 25_000 }, async (t) => {

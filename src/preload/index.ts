@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { DESKTOP_CHANNELS, WINDOW_CHANNELS, DIRECTORY_CHANNEL, CREDENTIAL_CHANNELS, type DesktopCredentialApi, type DesktopDirectoryApi, type DesktopEvent, type DesktopTerminalApi, type DesktopWindowApi, type WindowState } from '../shared/desktop-api.ts'
+import { MAX_ASSET_DOCUMENT_UNITS } from '../shared/assets.ts'
+import { MAX_TRANSFER_BYTES } from '../shared/connection-transfer.ts'
 import { parseDesktopMessage } from '../shared/terminal-input.ts'
 import { SETTINGS_CHANNELS, type DesktopSettingsApi } from '../shared/desktop-api.ts'
 import type { SettingsSnapshot } from '../shared/settings.ts'
@@ -30,7 +32,7 @@ contextBridge.exposeInMainWorld('novaSftp', sftpApi)
 
 const transferApi: DesktopTransferApi = {
   read: () => ipcRenderer.invoke(TRANSFER_CHANNELS.read).catch((error: unknown) => publicFailure(error, '无法读取连接配置文件，请检查文件权限后重试。')),
-  write: (document) => typeof document === 'string' && document.length <= 1_048_576
+  write: (document) => typeof document === 'string' && document.length <= MAX_TRANSFER_BYTES
     ? ipcRenderer.invoke(TRANSFER_CHANNELS.write, document).catch((error: unknown) => publicFailure(error, '连接配置导出失败，请重试。')) : Promise.reject(new Error('导出配置过大。')),
 }
 contextBridge.exposeInMainWorld('novaConnections', transferApi)
@@ -105,7 +107,7 @@ contextBridge.exposeInMainWorld('novaWindow', windowApi)
 const directoryApi: DesktopDirectoryApi = { pick: () => ipcRenderer.invoke(DIRECTORY_CHANNEL) }
 contextBridge.exposeInMainWorld('novaDirectories', directoryApi)
 const credentialApi: DesktopCredentialApi = {
-  recover: (document) => typeof document === 'string' && document.length <= 524_288
+  recover: (document) => typeof document === 'string' && document.length <= MAX_ASSET_DOCUMENT_UNITS
     ? ipcRenderer.invoke(CREDENTIAL_CHANNELS.recover, document).catch((error: unknown) => publicFailure(error, '认证存储恢复失败，请检查本机存储权限后刷新。'))
     : Promise.reject(new Error('资产配置无效，未清理认证信息。')),
   save: (id, options) => {

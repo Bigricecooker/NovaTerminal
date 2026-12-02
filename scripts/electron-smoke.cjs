@@ -428,7 +428,21 @@ app.on('browser-window-created', (_event, window) => {
         assert.equal(await fs.stat(path.join(vaultDirectory, `asset-${editedSsh.credentialId}.bin`)).then(() => true, () => false), false)
         assert.equal(await evaluate('document.querySelectorAll("[data-session-tab]").length'), 1, 'Deleting an asset must preserve its live session')
       } finally { dialog.showOpenDialog = originalDialog }
-      console.log('Desktop smoke passed: unified title bar, window button input, state sync, theme, sandbox, preload, PTY, input, tabs, resize, SSH trust, authentication, Unicode paste, directory picker cancellation, save failure, local cwd, connection editing, credential revision rollback, live tab names and edited SSH reopen.')
+      const longPath = '/' + Array(20).fill('文'.repeat(75)).join('/')
+      const connections = Array.from({ length: 240 }, (_, i) => ({ kind: 'local', id: `directory-${i}`, name: `目录 ${i}`, parentId: null, directory: longPath }))
+      const configuration = JSON.stringify({ version: 1, assets: connections })
+      assert.ok(configuration.length < 524_288 && Buffer.byteLength(configuration) > 1_048_576)
+      const connectionFile = path.join(app.getPath('userData'), 'large-connections.json')
+      const originalSave = dialog.showSaveDialog, originalOpen = dialog.showOpenDialog
+      try {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath: connectionFile })
+        assert.equal(await evaluate(`window.novaConnections.write(${JSON.stringify(configuration)})`), true)
+        assert.ok((await fs.stat(connectionFile)).size > 1_048_576)
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [connectionFile] })
+        const { document } = await evaluate('window.novaConnections.read()')
+        assert.deepEqual(document.connections, connections)
+      } finally { dialog.showSaveDialog = originalSave; dialog.showOpenDialog = originalOpen }
+      console.log('Desktop smoke passed: title bar, theme, sandbox, preload, PTY, SSH trust, authentication, Unicode input and configuration exchange, assets and credential rollback.')
       const closed = once(window, 'closed')
       await clickWindowButton('关闭窗口')
       await wait('Boolean(document.querySelector(\'[role="alertdialog"]\'))')

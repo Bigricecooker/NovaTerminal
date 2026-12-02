@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { remoteName, remotePath, sftpEvent, sftpRequest, sshWorkingDirectory } from '../src/shared/sftp.ts'
 import { sessionHarness, wait } from './helpers/session-client.ts'
 import { sftpFixture } from './helpers/sftp-fixture.ts'
@@ -79,8 +80,13 @@ test('real SFTP shares SSH trust, streams files, protects existing targets, canc
   await wait(() => client.progress().slice(before).some((event) => event.transferred > 0))
   client.send({ type: 'input', data: 'SFTP_SHELL_ALIVE' })
   await wait(() => client.output().includes('SFTP_SHELL_ALIVE'))
-  client.cancelSftp()
-  await rejected
+  let releaseClose = () => {}
+  remote.holdNextFileClose(new Promise<void>((resolve) => { releaseClose = resolve }))
+  try {
+    client.cancelSftp()
+    assert.equal(await Promise.race([rejected.then(() => true), delay(4_000, false, { ref: false })]), true)
+    assert.equal((await client.sftp({ operation: 'list', path: '.' })).kind, 'directory')
+  } finally { releaseClose() }
   assert.ok(!(await readdir(temporary)).includes('cancel.bin'))
   assert.ok((await readdir(temporary)).every((name) => !name.endsWith('.part')))
   const uploadCancelledSource = join(temporary, 'cancel-upload.bin')

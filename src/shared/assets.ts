@@ -3,7 +3,7 @@ import { parseLocalDirectory, parseSshEndpoint, type SshEndpoint } from './termi
 export const ASSET_STORAGE_KEY = 'novaterminal.assets.v1'
 export const MAX_ASSETS = 500
 export const MAX_GROUP_DEPTH = 8
-const MAX_DOCUMENT_SIZE = 524_288
+export const MAX_ASSET_DOCUMENT_UNITS = 524_288
 export type AssetGroup = { kind: 'group'; id: string; name: string; parentId: string | null }
 export type AssetConnection = { kind: 'connection'; id: string; name: string; parentId: string | null; credentialId?: string; needsAuthentication?: boolean } & SshEndpoint
 export type AssetLocalConnection = { kind: 'local'; id: string; name: string; parentId: string | null; directory: string }
@@ -158,7 +158,7 @@ export function loadAssetWorkspace(storage: Pick<Storage, 'getItem'>): { assets:
   try {
     const raw = storage.getItem(ASSET_STORAGE_KEY)
     if (raw === null) return { assets: [], view: normalizeAssetView([], null), error: '' }
-    if (raw.length > MAX_DOCUMENT_SIZE) throw new Error('Too large')
+    if (raw.length > MAX_ASSET_DOCUMENT_UNITS) throw new Error('Too large')
     const value: unknown = JSON.parse(raw)
     const assets = parseAssetDocument(value)
     if (!assets) throw new Error('Invalid asset document')
@@ -176,6 +176,6 @@ export function saveAssetWorkspace(storage: Pick<Storage, 'setItem'>, assets: As
   const safe = parseAssetDocument({ version: 1, assets })
   if (!safe) throw new Error('Invalid asset document')
   const raw = JSON.stringify({ version: 1, assets: safe, sidebar: normalizeAssetView(safe, view) })
-  if (raw.length > MAX_DOCUMENT_SIZE) throw new Error('Asset document too large')
+  if (raw.length > MAX_ASSET_DOCUMENT_UNITS) throw new Error('Asset document too large')
   storage.setItem(ASSET_STORAGE_KEY, raw)
 }

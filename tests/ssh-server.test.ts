@@ -157,9 +157,38 @@ test('SSH receives pasted emoji intact across terminal input chunk boundaries', 
   await client.trust()
   await client.ready()
   const text = 'x'.repeat(16_383) + '🚀中文\r'
-  for (const data of terminalInputChunks(text)) client.send({ type: 'input', data })
+  assert.equal(await client.sendRaw(JSON.stringify(Array.from(terminalInputChunks(text), (data) => ({ type: 'input', data })))), true)
   await wait(() => server.inputs.join('').length >= text.length)
   assert.ok(server.inputs.join('') === text, 'SSH must receive the original Unicode input without replacement characters')
+})
+
+test('SSH refuses an entire paste when the remote reader falls behind', { timeout: 22_000 }, async (t) => {
+  const server = await fixture(t)
+  const client = await server.connect()
+  await client.trust()
+  await client.ready()
+  const channel = server.channels[0]
+  assert.ok(channel)
+  channel.pause()
+  const text = '字'.repeat(65_536)
+  const batch = JSON.stringify(Array.from(terminalInputChunks(text), (data) => ({ type: 'input', data })))
+  let admitted = 0
+  let refused = false
+  for (let second = 0; second < 10; second++) {
+    if (!await client.sendRaw(batch)) { refused = true; break }
+    admitted++
+    if (!await client.sendRaw(batch)) { refused = true; break }
+    admitted++
+    await delay(1_050)
+  }
+  assert.ok(refused && admitted > 2)
+  assert.equal(client.isOpen(), true)
+  channel.resume()
+  await wait(() => Buffer.concat(server.inputBytes).length >= admitted * Buffer.byteLength(text))
+  await delay(1_050)
+  assert.equal(await client.send({ type: 'input', data: 'AFTER_PASTE' }), true)
+  await wait(() => server.inputs.includes('AFTER_PASTE'))
+  assert.equal(Buffer.concat(server.inputBytes).toString(), text.repeat(admitted) + 'AFTER_PASTE')
 })
 
 test('SSH receives legacy mouse reports as original bytes rather than UTF-8', { timeout: 15_000 }, async (t) => {

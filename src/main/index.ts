@@ -12,7 +12,7 @@ import type { Platform, SettingsSnapshot } from '../shared/settings.ts'
 import { MAX_COPY, MAX_PASTE, externalUrl } from '../shared/terminal-interactions.ts'
 import { createExitCoordinator } from './exit-coordinator.ts'
 import { MAX_TRANSFER_BYTES, exportConnections, parseConnectionImport } from '../shared/connection-transfer.ts'
-import { parseAssetDocument } from '../shared/assets.ts'
+import { MAX_ASSET_DOCUMENT_UNITS, parseAssetDocument } from '../shared/assets.ts'
 import { SFTP_CHANNELS, remotePath, remoteName } from '../shared/sftp.ts'
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
@@ -139,7 +139,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
       let raw: unknown
       try {
         const info = await file.stat()
-        if (!info.isFile() || info.size > MAX_TRANSFER_BYTES) throw new Error('导入文件须为不超过 1 MiB 的 JSON 文件。')
+        if (!info.isFile() || info.size > MAX_TRANSFER_BYTES) throw new Error('导入文件须为不超过 2 MiB 的 JSON 文件。')
         const buffer = Buffer.alloc(MAX_TRANSFER_BYTES + 1)
         let length = 0
         while (length < buffer.length) {
@@ -147,7 +147,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
           if (!result.bytesRead) break
           length += result.bytesRead
         }
-        if (length > MAX_TRANSFER_BYTES) throw new Error('导入文件超过 1 MiB。')
+        if (length > MAX_TRANSFER_BYTES) throw new Error('导入文件超过 2 MiB。')
         try { raw = JSON.parse(buffer.subarray(0, length).toString('utf8')) } catch { throw new Error('导入文件不是有效的 JSON。') }
       } finally { await file.close() }
       authorize(event)
@@ -157,11 +157,11 @@ if (primaryInstance) void app.whenReady().then(async () => {
   })
   ipcMain.handle(TRANSFER_CHANNELS.write, async (event, raw: unknown) => {
     authorize(event)
-    if (typeof raw !== 'string' || Buffer.byteLength(raw) > MAX_TRANSFER_BYTES) throw new Error('导出配置超过 1 MiB。')
+    if (typeof raw !== 'string' || Buffer.byteLength(raw) > MAX_TRANSFER_BYTES) throw new Error('导出配置超过 2 MiB。')
     const assets = parseAssetDocument(JSON.parse(raw))
     if (!assets) throw new Error('导出配置无效。')
     const text = JSON.stringify(exportConnections(assets), null, 2)
-    if (Buffer.byteLength(text) > MAX_TRANSFER_BYTES) throw new Error('导出文件超过 1 MiB。')
+    if (Buffer.byteLength(text) > MAX_TRANSFER_BYTES) throw new Error('导出文件超过 2 MiB。')
     const owner = window
     if (!owner || transferring) return false
     transferring = true
@@ -260,7 +260,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
     authorize(event)
     // One recovery per loaded document, before any new credential can be staged.
     if (credentialsRecovered) return
-    if (typeof raw !== 'string' || raw.length > 524_288) throw new Error('资产配置无效，未清理认证信息。')
+    if (typeof raw !== 'string' || raw.length > MAX_ASSET_DOCUMENT_UNITS) throw new Error('资产配置无效，未清理认证信息。')
     let document: unknown
     try { document = JSON.parse(raw) } catch { throw new Error('资产配置无效，未清理认证信息。') }
     credentialStore().recover(document)

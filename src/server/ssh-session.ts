@@ -5,6 +5,7 @@ import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, SSH_START_TIMEOUT, type C
 import type { KnownHosts } from './known-hosts.ts'
 import { createSftpOperations } from './sftp.ts'
 import type { SftpEvent, SftpRequest } from '../shared/sftp.ts'
+import { MAX_QUEUED_INPUT_BYTES, type InputMessage } from '../shared/terminal-input.ts'
 
 const { Client } = ssh2
 
@@ -127,7 +128,12 @@ export function createSshSession(
       files.request(request)
     },
     cancelSftp: files.cancel,
-    handle: (message: ClientMessage) => {
+    writeInput: (data: Buffer) => {
+      if (finished || !channel?.writable || channel.writableLength + data.length > MAX_QUEUED_INPUT_BYTES) return false
+      channel.write(data)
+      return true
+    },
+    handle: (message: Exclude<ClientMessage, InputMessage>) => {
       if (finished) return
       if (message.type === 'host-key-response') {
         const request = verification
@@ -141,14 +147,6 @@ export function createSshSession(
       }
       if (!channel) { fail('SSH 尚未连接，无法发送终端操作。'); return }
       switch (message.type) {
-        case 'input': {
-          const data = message.binary ? Buffer.from(message.data, 'latin1') : message.data
-          if (channel.writableLength + Buffer.byteLength(data) > 65_536) {
-            fail('SSH 输入缓冲已满，会话已关闭。'); return
-          }
-          channel.write(data)
-          break
-        }
         case 'resize': channel.setWindow(message.rows, message.cols, 0, 0); break
         case 'clear': break // xterm clears locally; never inject commands into the remote Shell.
         case 'ack':

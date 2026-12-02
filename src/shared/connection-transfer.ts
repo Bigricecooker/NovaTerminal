@@ -1,7 +1,8 @@
-import { MAX_ASSETS, parseAssetDocument, assetTree, type Asset } from './assets.ts'
+import { MAX_ASSETS, MAX_ASSET_DOCUMENT_UNITS, parseAssetDocument, assetTree, type Asset } from './assets.ts'
 import { record } from './settings.ts'
 
-export const MAX_TRANSFER_BYTES = 1_048_576
+// Room for up to three UTF-8 bytes per stored unit plus exchange headers and indentation.
+export const MAX_TRANSFER_BYTES = 4 * MAX_ASSET_DOCUMENT_UNITS
 export type ConnectionExport = { format: 'novaterminal.connections'; version: 1; exportedAt: string; groups: Asset[]; connections: Asset[] }
 export type ImportPreview = { assets: Asset[]; connections: number; groups: number; regenerated: number; orphaned: number }
 
@@ -68,6 +69,6 @@ export function mergeConnections(existing: Asset[], raw: unknown, makeId: () => 
   }
   const assets = parseAssetDocument({ version: 1, assets: merged })
   if (!assets) throw new Error('导入后配置超过 500 项、8 层或存在重复标识。')
-  if (JSON.stringify({ version: 1, assets, sidebar: { expandedIds: [], currentGroupId: null } }).length > 524_288) throw new Error('导入后资产文档过大。')
+  if (JSON.stringify({ version: 1, assets, sidebar: { expandedIds: [], currentGroupId: null } }).length > MAX_ASSET_DOCUMENT_UNITS) throw new Error('导入后资产文档过大。')
   return { assets, connections, groups, regenerated: groups + connections, orphaned: imported.orphaned }
 }

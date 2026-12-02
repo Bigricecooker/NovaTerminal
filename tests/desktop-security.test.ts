@@ -37,7 +37,13 @@ test('desktop resource protocol rejects foreign hosts and escaped asset paths', 
 
 class FakeProcess extends EventEmitter implements SessionProcess {
   sent: unknown[] = []
-  postMessage(message: unknown) { this.sent.push(message) }
+  acceptInput = true
+  postMessage(message: unknown) {
+    this.sent.push(message)
+    if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'input-batch' && 'requestId' in message) {
+      this.emit('message', { type: 'input-result', requestId: message.requestId, accepted: this.acceptInput })
+    }
+  }
   kill() { this.emit('exit', 0); return true }
 }
 
@@ -145,7 +151,7 @@ test('closing an unstarted desktop session releases capacity without spawning a 
   } finally { sessions.dispose() }
 })
 
-test('desktop output overflow closes only its session and excessive input is refused', () => {
+test('desktop output overflow closes only its session and excessive input is refused', async () => {
   const children: FakeProcess[] = []
   const sessions = createDesktopSessions(() => { const child = new FakeProcess(); children.push(child); return child }, () => {})
   try {
@@ -157,14 +163,15 @@ test('desktop output overflow closes only its session and excessive input is ref
     for (let index = 0; index < 65; index++) children[0]?.emit('message', { type: 'output', data: 'x'.repeat(16_384) })
     assert.throws(() => sessions.send(1, flood, '{"type":"clear"}'), /unavailable/)
     assert.ok(sessions.send(2, survivor, '{"type":"clear"}'))
+    children[1]?.emit('message', { type: 'ready', shell: 'test' })
     const input = JSON.stringify({ type: 'input', data: 'x'.repeat(16_384) })
-    for (let index = 0; index < 8; index++) assert.ok(sessions.send(2, survivor, input))
+    for (let index = 0; index < 8; index++) assert.ok(await sessions.send(2, survivor, input))
     assert.equal(sessions.send(2, survivor, input), false)
     assert.ok(sessions.send(2, survivor, '{"type":"clear"}'), 'Input limits must keep the session alive')
   } finally { sessions.dispose(); for (const child of children) child.kill() }
 })
 
-test('main reserves the complete paste rate before forwarding and allows retries', (t) => {
+test('main sends the whole paste and refunds rate capacity if the worker refuses it', async (t) => {
   let time = 1_000
   t.mock.method(Date, 'now', () => time)
   const worker = new FakeProcess()
@@ -173,19 +180,25 @@ test('main reserves the complete paste rate before forwarding and allows retries
   try {
     const id = sessions.open(1)
     sessions.send(1, id, '{"type":"start","cols":80,"rows":24}')
+    worker.emit('message', { type: 'ready', shell: 'test' })
+    events.length = 0
     const paste = '\x1b[200~' + 'x'.repeat(65_536) + '\x1b[201~'
     const batch = JSON.stringify(Array.from(terminalInputChunks(paste), (data) => ({ type: 'input', data })))
     assert.throws(() => sessions.send(2, id, batch), /unavailable/)
-    assert.equal(sessions.send(1, id, batch), true)
+    worker.acceptInput = false
+    assert.equal(await sessions.send(1, id, batch), false)
+    worker.acceptInput = true
+    assert.equal(await sessions.send(1, id, batch), true)
+    assert.deepEqual(worker.sent.at(-1), { type: 'input-batch', requestId: 2, messages: JSON.parse(batch) })
     const first = [...worker.sent]
     assert.equal(sessions.send(1, id, batch), false)
     assert.deepEqual(worker.sent, first, 'A rejected paste must forward no chunks')
     assert.equal(sessions.count(), 1)
     assert.deepEqual(events, [])
-    assert.ok(sessions.send(1, id, '{"type":"input","data":"x"}'), 'Refusal must not consume rate capacity')
+    assert.ok(await sessions.send(1, id, '{"type":"input","data":"x"}'), 'Refusal must not consume rate capacity')
     time += 1_000
-    assert.equal(sessions.send(1, id, batch), true)
-    assert.deepEqual(worker.sent.slice(first.length + 1), first.slice(1), 'Retry must include the entire paste')
+    assert.equal(await sessions.send(1, id, batch), true)
+    assert.deepEqual(worker.sent.at(-1), { type: 'input-batch', requestId: 4, messages: JSON.parse(batch) })
   } finally { sessions.dispose(); worker.kill() }
 })
 
