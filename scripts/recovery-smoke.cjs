@@ -31,6 +31,13 @@ process.on('message', async message => {
     if (message.action === 'minimize') { window.minimize(); value = true }
     if (message.action === 'state') value = { secondInstances, windows: require('electron').BrowserWindow.getAllWindows().length, minimized: window.isMinimized(), visible: window.isVisible() }
     if (message.action === 'evaluate') value = await window.webContents.executeJavaScript(message.source)
+    if (message.action === 'copy-selection') {
+      await window.webContents.executeJavaScript(`document.querySelector('[role="tabpanel"][data-state="active"] .xterm-helper-textarea').focus()`)
+      const key = { keyCode: 'C', modifiers: [process.platform === 'darwin' ? 'meta' : 'control'] }
+      window.webContents.sendInputEvent({ type: 'keyDown', ...key })
+      window.webContents.sendInputEvent({ type: 'keyUp', ...key })
+      value = true
+    }
     if (message.action === 'reload') {
       await new Promise(resolve => { window.webContents.once('did-finish-load', resolve); window.webContents.reload() })
       value = true

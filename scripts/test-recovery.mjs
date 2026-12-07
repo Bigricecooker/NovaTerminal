@@ -12,13 +12,33 @@ if (dev) { server = await createServer({ logLevel: 'error' }); await server.list
 const temporary = await mkdtemp(join(tmpdir(), 'novaterminal-recovery-'))
 const children = []
 const results = []
+async function stop({ child, exited }) {
+  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return exited
+  if (child.connected) child.send({ type: 'app:quit' }, () => {})
+  const graceful = await Promise.race([exited, delay(6_000, null, { ref: false })])
+  if (graceful) return graceful
+  child.kill('SIGKILL')
+  const forced = await Promise.race([exited, delay(2_000, null, { ref: false })])
+  if (!forced) {
+    if (child.connected) child.disconnect()
+    child.stderr.destroy()
+    child.unref()
+  }
+  return forced
+}
 async function launch(profile, secondary = false) {
   const env = { ...process.env, NOVA_TEST_PROFILE: profile, APPDATA: temporary, XDG_CONFIG_HOME: temporary }
   delete env.ELECTRON_RUN_AS_NODE
   delete env.NOVA_DEV_SERVER
   if (dev) env.NOVA_DEV_SERVER = 'http://127.0.0.1:5180/'
-  const child = spawn(electron, ['scripts/recovery-smoke.cjs'], {env, stdio:['ignore','pipe','pipe','ipc'], windowsHide:false})
-  children.push(child)
+  const args = ['scripts/recovery-smoke.cjs']
+  if (process.platform === 'darwin' && process.argv.includes('--mock-keychain')) args.push('--use-mock-keychain')
+  const child = spawn(electron, args, {env, stdio:['ignore','ignore','pipe','ipc'], windowsHide:false})
+  const exited = new Promise((done) => {
+    child.once('exit', (code, signal) => done({ code, signal }))
+    child.once('error', (error) => { if (child.pid === undefined) done({ error }) })
+  })
+  children.push({ child, exited })
   child.stderr.on('data', data => { const text = String(data); if (!text.includes('CONSOLE')) process.stderr.write(text) })
   const pending = new Map()
   let sequence = 0
@@ -32,7 +52,7 @@ async function launch(profile, secondary = false) {
         if (message.error) request.reject(new Error(message.error)); else request.done(message.value)
       }
     })
-    child.once('error', reject)
+    child.once('error', (error) => { clearTimeout(timeout); reject(error) })
     child.once('exit', code => { clearTimeout(timeout); if (secondary) done({ exitCode: code }); else reject(new Error(`Early exit: ${code}`)) })
   })
   const versions = await ready
@@ -45,7 +65,7 @@ async function launch(profile, secondary = false) {
   const evaluate = source => call('evaluate', source)
   const wait = async source => { const until = Date.now()+12000; while (!await evaluate(source)) { assert.ok(Date.now()<until,source); await delay(30) } }
   await wait(`Boolean(document.querySelector('button[aria-label="添加分组"]'))`)
-  return {call,evaluate,wait,versions,child}
+  return {call,evaluate,wait,versions,child,exited}
 }
 const group = async (page, name) => {
   await page.evaluate(`document.querySelector('button[aria-label="添加分组"]').click()`)
@@ -74,14 +94,12 @@ try {
   const settings = JSON.parse(await readFile(join(temporary,'shared','settings',dev?'development.json':'desktop.json'),'utf8'))
   assert.equal(settings.values.fontSize, 19)
   results.push({probe:'single-instance',electron:a.versions.electron,...state})
-  a.child.send({type:'app:quit'})
-  await new Promise(done => a.child.once('exit', done))
+  assert.equal((await stop(a))?.code, 0, 'First instance must shut down before restart')
   const restored = await launch(join(temporary,'shared'))
   assert.deepEqual(await restored.evaluate(`JSON.parse(localStorage.getItem('novaterminal.assets.v1')).assets.map(a=>a.name)`), ['Review A'])
   assert.equal(await restored.evaluate(`window.novaSettings.initial.values.fontSize`), 19)
   results.push({probe:'two-instances-restart',assets:await restored.evaluate(`JSON.parse(localStorage.getItem('novaterminal.assets.v1')).assets.map(a=>a.name)`),fontSize:await restored.evaluate(`window.novaSettings.initial.values.fontSize`)})
-  restored.child.send({type:'app:quit'})
-  await new Promise(done => restored.child.once('exit', done))
+  assert.equal((await stop(restored))?.code, 0, 'Restored instance must shut down')
   const p = await launch(join(temporary,'single'))
   assert.equal(await p.call('seed'),500)
   await p.call('reload')
@@ -118,6 +136,7 @@ try {
   await p.call('reload')
   await p.wait(`Boolean(document.querySelector('[data-asset-row="review-0"]'))`)
   results.push({probe:'committed-revision-and-corrupt-document',records:await p.call('count'),preserved:true})
+  await p.evaluate(`window.novaSettings.save({...window.novaSettings.initial.values,confirmExit:false})`)
   await p.evaluate(`window.__events=[];window.__out='';window.novaTerminal.onEvent(e=>{window.__events.push(e);if(e.message?.type==='output')window.__out+=e.message.data});document.querySelector('button[aria-label="新建本地终端"]').click()`)
   await p.wait(`window.__events.some(e=>e.message?.type==='ready')`)
   const command = process.platform === 'win32' ? "Write-Output ('a'*40+'!')\r" : `printf '%s\\n' '${'a'.repeat(40)}!'\r`
@@ -141,32 +160,32 @@ try {
     const unicodeCommand = process.platform === 'win32' ? `Write-Output ('w'*${columns-1}+[char]0x4e2d+[char]::ConvertFromUtf32(0x1f600)+'e'+[char]0x301+'_WRAP_END')\r` : `printf '%s\\n' '${expected}'\r`
     await p.evaluate(`window.novaTerminal.send(window.__id,{type:'input',data:${JSON.stringify(unicodeCommand)}})`)
     await p.wait(`window.__out.includes(${JSON.stringify(expected)})`)
+    await p.wait(`document.querySelector('[role="tabpanel"][data-state="active"] .xterm-rows').textContent.includes('WRAP_END')`)
+    const setQuery = (query) => p.evaluate(`(() => {const e=document.querySelector('input[aria-label="终端搜索"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(query)});e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
     for (const [query, selected] of [[`w{${columns-1}}中😀e\u0301_WRAP_END`, expected], ['中😀', '中😀'], ['\u0301', 'e\u0301']]) {
-      await p.evaluate(`(() => {const e=document.querySelector('input[aria-label="终端搜索"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(query)});e.dispatchEvent(new Event('input',{bubbles:true}))})()`)
-      await delay(250)
+      await setQuery('')
+      await p.wait(`document.querySelector('[role="search"] [role="status"]').textContent === '' && !document.querySelector('.xterm-selection')?.children.length`)
+      await setQuery(query)
       await p.wait(`document.querySelector('[role="search"]').textContent.includes('已选中匹配项')`)
       await p.evaluate(`window.novaClipboard.write('NOVA_SELECTION_SENTINEL')`)
-      await p.evaluate(`document.querySelector('[role="tabpanel"][data-state="active"] .xterm-screen').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:500,clientY:200}))`)
-      await p.wait(`Boolean(document.querySelector('[role="menu"]'))`)
-      await p.evaluate(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.trim()==='复制').click()`)
+      // On macOS right-clicking outside the match replaces the selection before the menu opens.
+      await p.call('copy-selection')
       await p.wait(`window.novaClipboard.read().then(text=>text!=='NOVA_SELECTION_SENTINEL')`)
       assert.equal(await p.evaluate('window.novaClipboard.read()'), selected)
     }
     results.push({probe:'regex-selection',softWrap:true,wideCharacter:true,emoji:true,combiningMark:true})
   } finally { await p.evaluate(`window.novaClipboard.write(${JSON.stringify(clipboardBefore)})`) }
-  await p.evaluate(`window.novaSettings.save({...window.novaSettings.initial.values,confirmExit:false})`)
+  assert.equal((await stop(p))?.code, 0, 'Probe instance must shut down')
   process.stdout.write(JSON.stringify(results,null,2)+'\n')
 } finally {
-  for (const child of children) {
-    if (child.exitCode===null && child.signalCode===null) {
-      if (child.connected) child.send({type:'app:quit'})
-      else child.kill()
-      await Promise.race([new Promise(done=>child.once('exit',done)),delay(6000)])
-      if(child.exitCode===null && child.signalCode===null){child.kill();await new Promise(done=>child.once('exit',done))}
-    }
+  const stopped = await Promise.allSettled(children.map(stop))
+  if (stopped.some((result) => result.status === 'rejected' || !result.value)) {
+    console.error('Recovery cleanup could not confirm all Electron processes exited.')
+    process.exitCode = 1
+  } else {
+    assert.equal(dirname(resolve(temporary)),resolve(tmpdir()))
+    assert.ok(basename(temporary).startsWith('novaterminal-recovery-'))
+    await rm(temporary,{recursive:true,force:true,maxRetries:4,retryDelay:150}).catch((error) => { console.error(error); process.exitCode = 1 })
   }
-  assert.equal(dirname(resolve(temporary)),resolve(tmpdir()))
-  assert.ok(basename(temporary).startsWith('novaterminal-recovery-'))
-  await rm(temporary,{recursive:true,force:true,maxRetries:4,retryDelay:150})
   await server?.close()
 }

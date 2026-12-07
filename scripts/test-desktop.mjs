@@ -25,7 +25,9 @@ env.XDG_CONFIG_HOME = temporary
 env.NOVA_TEST_PROFILE = temporary
 const args = [sftp ? 'scripts/sftp-smoke.cjs' : process.argv.includes('--acceptance') ? 'scripts/p0-acceptance.cjs' : process.argv.includes('--p0') ? 'scripts/p0-smoke.cjs' : sidebar ? 'scripts/sidebar-smoke.cjs' : 'scripts/electron-smoke.cjs']
 const entry = process.argv.slice(2).find((argument) => !argument.startsWith('--'))
-if (entry) args.push(resolve(entry))
+const mockKeychain = process.platform === 'darwin' && process.argv.includes('--mock-keychain')
+if (entry || mockKeychain) args.push(resolve(entry || 'out/electron/main.cjs'))
+if (mockKeychain) args.push('--use-mock-keychain')
 const child = spawn(electron, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false })
 let passed = false
 let cleanupFailed = false
