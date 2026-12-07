@@ -21,6 +21,9 @@ export type SettingsSnapshot = { values: Settings; dark: boolean; platform: Plat
 export function platformShells(platform: Platform): readonly Shell[] {
   return platform === 'win32' ? ['default', 'powershell', 'pwsh', 'cmd', 'wsl'] : ['default', 'bash', 'zsh', 'sh']
 }
+export function hasPlatformDirectoryRoot(path: string, platform: Platform): boolean {
+  return platform === 'win32' ? /^(?:[a-z]:[\\/]|\\\\)/i.test(path) : path.startsWith('/')
+}
 export function isShell(value: unknown): value is Shell { return SHELLS.some((shell) => shell === value) }
 export function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -44,7 +47,7 @@ export function parseSettings(raw: unknown, platform: Platform): Settings {
   const value = { ...DEFAULT_SETTINGS, ...raw }
   if (typeof value.directory !== 'string' || value.directory.length > 4096
     || Array.from(value.directory).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
-    || value.directory !== '' && !(platform === 'win32' ? /^(?:[a-z]:[\\/]|\\\\)/i : /^\//).test(value.directory)) throw new Error('默认起始目录无效。')
+    || value.directory !== '' && !hasPlatformDirectoryRoot(value.directory, platform)) throw new Error('默认起始目录无效。')
   return {
     theme: option(value.theme, ['light', 'dark', 'system'], '主题'),
     fontFamily: option(value.fontFamily, ['default', 'system'], '字体'),

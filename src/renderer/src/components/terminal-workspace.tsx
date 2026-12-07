@@ -139,7 +139,7 @@ export function TerminalWorkspace({ dark, settings, platform, visible, onSetting
         actionContainer,
       )}
       <div className="flex min-h-0 flex-1">
-        <AssetSidebar atLimit={atLimit} onConnect={openSsh} onOpenLocal={openLocal} onAssetsChange={(assets) => dispatch({ type: 'sync-assets', assets })} />
+        <AssetSidebar atLimit={atLimit} platform={platform} onConnect={openSsh} onOpenLocal={openLocal} onAssetsChange={(assets) => dispatch({ type: 'sync-assets', assets })} />
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {state.tabs.length === 0 ? (
         <Empty className="min-h-0 flex-1" aria-label="终端工作区">

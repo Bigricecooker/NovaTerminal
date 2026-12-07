@@ -4,6 +4,9 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { once } = require('node:events')
 const delay = (ms) => new Promise((done) => setTimeout(done, ms))
+const isMac = process.platform === 'darwin'
+const primary = [isMac ? 'meta' : 'control']
+const workspaceShortcut = isMac ? primary : ['control', 'shift']
 const deadline = setTimeout(() => { console.error('P0 smoke timed out'); app.exit(1) }, 120_000)
 app.once('quit', () => clearTimeout(deadline))
 app.once('browser-window-created', (_event, window) => {
@@ -42,6 +45,7 @@ app.once('browser-window-created', (_event, window) => {
       await wait(`document.querySelector('[aria-label="设置分类"] [role="tab"][data-state="active"]')?.textContent.trim()===${JSON.stringify(name)}`)
     }
     const originalOpen = dialog.showOpenDialog, originalSave = dialog.showSaveDialog, originalExternal = shell.openExternal
+    const originalClipboard = await clipboard.readText()
     try {
       while (!window.isVisible()) await delay(20)
       assert.equal(window.isMinimized(), false)
@@ -89,7 +93,7 @@ app.once('browser-window-created', (_event, window) => {
       await wait(`!document.querySelector('${settingsPage}')`)
       await click('button[aria-label="设置"]')
       await wait('Boolean(document.querySelector("#setting-fontSize"))')
-      await key('T', ['control','shift'])
+      await key('T', workspaceShortcut)
       assert.equal(await evaluate('window.__p0.events.filter(e=>e.message?.type==="ready").length'), 1)
       const backgroundCommand = process.platform === 'win32' ? "Write-Output ('NOVA_SETTINGS_' + 'BACKGROUND')\r" : "printf 'NOVA_SETTINGS_%s\\n' BACKGROUND\r"
       await evaluate(`window.novaTerminal.send(window.__p0.id,{type:'input',data:${JSON.stringify(backgroundCommand)}})`)
@@ -129,16 +133,16 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(await evaluate('window.__p0.terminal===document.querySelector(".xterm")'), true)
       assert.equal(await evaluate('window.__p0.events.filter(e=>e.message?.type==="ready").length'), 1)
       assert.equal(JSON.parse(await fs.readFile(settingsFile,'utf8')).values.fontSize,18)
-      await focusTerminal(); await key('T', ['control','shift'])
+      await focusTerminal(); await key('T', workspaceShortcut)
       await wait('window.__p0.events.filter(e=>e.message?.type==="ready").length===2')
-      await focusTerminal(); await key('T', ['control','shift'])
+      await focusTerminal(); await key('T', workspaceShortcut)
       assert.equal(await evaluate('document.querySelectorAll("[data-session-tab]").length'),2)
-      await focusTerminal(); await key('1',['control'])
+      await focusTerminal(); await key('1', primary)
       await wait('document.querySelector(\'[role="tab"][data-state="active"]\').textContent.includes("本地终端 1")')
       const command = process.platform === 'win32' ? "Write-Output ('NOVA_' + 'P0_SEARCH')\r" : "printf 'NOVA_%s\\n' P0_SEARCH\r"
       await evaluate(`window.novaTerminal.send(window.__p0.id,{type:'input',data:${JSON.stringify(command)}})`)
       await wait('window.__p0.output.includes("NOVA_P0_SEARCH")')
-      await focusTerminal(); await key('F',['control'])
+      await focusTerminal(); await key('F', primary)
       await wait('Boolean(document.querySelector(\'input[aria-label="终端搜索"]\'))')
       await setInput('input[aria-label="终端搜索"]','NOVA_P0_SEARCH')
       await wait('document.querySelector(\'[role="search"]\').textContent.includes("已选中匹配项")')
@@ -154,15 +158,15 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(await evaluate('document.activeElement.classList.contains("xterm-helper-textarea")'),true)
       await pointer('[role="tabpanel"][data-state="active"] .xterm-screen','right')
       await chooseMenu('全选')
-      await focusTerminal(); await key('C',['control'])
+      await focusTerminal(); await key('C', primary)
       const until = Date.now()+3000
       while (!(await clipboard.readText()).includes('NOVA_P0_SEARCH')) { assert.ok(Date.now()<until,'Copy must use xterm selection'); await delay(30) }
-      await clipboard.writeText('x'.repeat(65_537)); await focusTerminal(); await key('V',['control','shift'])
+      await clipboard.writeText('x'.repeat(65_537)); await focusTerminal(); await key('V', workspaceShortcut)
       await wait('document.body.textContent.includes("粘贴超过 64 KiB")')
       assert.equal(await evaluate('document.querySelectorAll("[data-session-tab]").length'),2)
       await evaluate('window.novaSettings.save({...window.__prefs,fontSize:18,maxSessions:2,confirmMultiline:true})')
       await clipboard.writeText('NO_SEND_ONE\nNO_SEND_TWO')
-      await focusTerminal(); await key('V',['control','shift'])
+      await focusTerminal(); await key('V', workspaceShortcut)
       await wait('document.querySelector(\'[role="alertdialog"]\')?.textContent.includes("确认多行粘贴")')
       assert.equal(await evaluate('document.querySelector(\'[role="alertdialog"]\').textContent.includes("NO_SEND")'),false)
       await click('[data-slot="alert-dialog-cancel"]')
@@ -186,10 +190,18 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(opened.length,1)
       const transferFile=path.join(app.getPath('userData'),'connections.json')
       const document={format:'novaterminal.connections',version:1,exportedAt:new Date().toISOString(),groups:[{kind:'group',id:'g',name:'导入分组',parentId:null}],connections:[{kind:'connection',id:'c',name:'导入 SSH',parentId:'g',host:'example.invalid',port:22,username:'user',credentialId:'discard-me',password:'discard-secret'}]}
+      const foreignDirectory = process.platform === 'win32' ? '/home/test/work' : 'C:\\work'
+      document.connections.push(
+        { kind: 'local', id: 'foreign', name: '跨平台目录', parentId: 'g', directory: foreignDirectory },
+        { kind: 'local', id: 'local', name: '本机目录', parentId: 'g', directory: app.getPath('userData') },
+      )
       await fs.writeFile(transferFile,JSON.stringify(document))
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[transferFile]})
       await click('button[aria-label="导入连接配置"]')
-      await wait('document.querySelector(\'[role="dialog"]\')?.textContent.includes("生成 2 个新标识")')
+      await wait('document.querySelector(\'[role="dialog"]\')?.textContent.includes("生成 4 个新标识")')
+      const directoryNotice = await evaluate('document.querySelector(\'[role="dialog"] [role="alert"]\').textContent')
+      assert.ok(directoryNotice.includes('请编辑起始目录') && directoryNotice.includes(foreignDirectory))
+      assert.equal(directoryNotice.includes('本机目录'), false)
       await evaluate('window.__originalSetItem=Storage.prototype.setItem;Storage.prototype.setItem=()=>{throw new Error("quota")};void 0')
       await evaluate('Array.from(document.querySelectorAll(\'[role="dialog"] button\')).find(b=>b.textContent==="确认导入").click()')
       await wait('document.querySelector(\'[role="dialog"]\').textContent.includes("保存失败")')
@@ -198,6 +210,7 @@ app.once('browser-window-created', (_event, window) => {
       await wait('!document.querySelector(\'[role="dialog"]\')')
       const saved=JSON.parse(await evaluate('localStorage.getItem("novaterminal.assets.v1")'))
       assert.ok(saved.assets.every(a=>!['c','g'].includes(a.id)))
+      assert.equal(saved.assets.find(a=>a.name==='跨平台目录').directory, foreignDirectory)
       assert.equal(saved.assets.find(a=>a.kind==='connection').needsAuthentication,true)
       assert.ok(!JSON.stringify(saved).includes('discard-'))
       const exportedFile=path.join(app.getPath('userData'),'exported.json')
@@ -214,16 +227,16 @@ app.once('browser-window-created', (_event, window) => {
       // At minimum width, new and explicitly selected tabs must be wholly visible.
       await evaluate('window.novaSettings.save({...window.__prefs,fontSize:18,maxSessions:4})')
       for (let count=3;count<=4;count++) {
-        await focusTerminal(); await key('T',['control','shift'])
+        await focusTerminal(); await key('T', workspaceShortcut)
         await wait(`document.querySelectorAll('[data-session-tab]').length===${count}`)
       }
       await wait('window.__p0.events.filter(e=>e.message?.type==="ready").length===5')
       const activeVisible = `(() => {const a=document.querySelector('[role="tab"][data-state="active"]').getBoundingClientRect();const s=document.querySelector('.terminal-tabs-scroll').getBoundingClientRect();return a.left>=s.left && a.right<=s.right;})()`
       await wait(activeVisible)
-      await focusTerminal(); await key('1',['control']); await wait(activeVisible)
+      await focusTerminal(); await key('1', primary); await wait(activeVisible)
       await evaluate('window.novaSettings.save({...window.__prefs,fontSize:18,maxSessions:1})')
       assert.equal(await evaluate('document.querySelectorAll("[data-session-tab]").length'),4)
-      await focusTerminal(); await key('T',['control','shift'])
+      await focusTerminal(); await key('T', workspaceShortcut)
       assert.equal(await evaluate('document.querySelectorAll("[data-session-tab]").length'),4)
       window.setSize(1000,700)
       await fs.writeFile(path.join(__dirname,'../test-results/p0-workspace.png'),(await page.capturePage()).toPNG())
@@ -254,8 +267,14 @@ app.once('browser-window-created', (_event, window) => {
       console.error(error)
       if(!window.isDestroyed()) console.error(await evaluate(`(() => {const a=document.querySelector('[role="tab"][data-state="active"]');const s=document.querySelector('.terminal-tabs-scroll');return {active:a?.getBoundingClientRect().toJSON(),scroll:s?.getBoundingClientRect().toJSON(),scrollLeft:s?.scrollLeft};})()`))
       if(!window.isDestroyed()) { await fs.mkdir(path.join(__dirname,'../test-results'),{recursive:true}); await fs.writeFile(path.join(__dirname,'../test-results/p0-failure.png'),(await page.capturePage()).toPNG()) }
-      app.exit(1)
-    } finally { dialog.showOpenDialog=originalOpen;dialog.showSaveDialog=originalSave;shell.openExternal=originalExternal }
+      process.exitCode = 1
+    } finally {
+      await clipboard.writeText(originalClipboard)
+      dialog.showOpenDialog = originalOpen
+      dialog.showSaveDialog = originalSave
+      shell.openExternal = originalExternal
+      if (process.exitCode) app.exit(process.exitCode)
+    }
   })
 })
 if(process.env.NOVA_TEST_PROFILE) app.setPath('userData',process.env.NOVA_TEST_PROFILE)

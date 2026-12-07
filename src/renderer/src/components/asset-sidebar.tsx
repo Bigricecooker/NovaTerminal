@@ -13,12 +13,13 @@ import { Separator } from '@/components/ui/separator'
 import { MAX_ASSETS, MAX_GROUP_DEPTH, appendAsset, assetTree, editConnection, groupOptions, initialAssetView, loadAssetWorkspace, moveAsset, normalizeAssetView, saveAssetWorkspace, viewAfterAppend, type Asset, type AssetConnection, type AssetDraft, type AssetNode, type AssetView, type ConnectionAsset, type ConnectionDraft } from '@/lib/assets'
 import { parseLocalDirectory, type SshOptions } from '@shared/terminal-protocol'
 import { mergeConnections, type ImportPreview } from '@shared/connection-transfer'
+import { hasPlatformDirectoryRoot, type Platform } from '@shared/settings'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
 
 const ASSET_DRAG = 'application/x-novaterminal-asset'
 
-export function AssetSidebar({ atLimit, onConnect, onOpenLocal, onAssetsChange }: {
-  atLimit: boolean; onConnect: (connection: AssetConnection) => boolean; onOpenLocal: (directory: string, name: string, assetId?: string) => boolean
+export function AssetSidebar({ atLimit, platform, onConnect, onOpenLocal, onAssetsChange }: {
+  atLimit: boolean; platform: Platform; onConnect: (connection: AssetConnection) => boolean; onOpenLocal: (directory: string, name: string, assetId?: string) => boolean
   onAssetsChange: (assets: Asset[]) => void
 }) {
   const [initial] = useState(() => {
@@ -41,6 +42,8 @@ export function AssetSidebar({ atLimit, onConnect, onOpenLocal, onAssetsChange }
   const [status, setStatus] = useState('')
   const [transferBusy, setTransferBusy] = useState(false)
   const [preview, setPreview] = useState<{ data: ImportPreview; original: Asset[] } | null>(null)
+  const foreignDirectories = preview?.data.assets.slice(preview.original.length).flatMap((asset) =>
+    asset.kind === 'local' && !hasPlatformDirectoryRoot(asset.directory, platform) ? [asset] : []) ?? []
   const [importError, setImportError] = useState('')
   const transferPending = useRef(false)
   const [creating, setCreating] = useState<{ kind: 'group' | 'connection'; parentId: string | null } | null>(null)
@@ -335,6 +338,12 @@ export function AssetSidebar({ atLimit, onConnect, onOpenLocal, onAssetsChange }
         <DialogContent><DialogHeader><DialogTitle>导入连接配置</DialogTitle><DialogDescription>合并到当前配置，不覆盖已有连接。导入不含认证信息，SSH 连接需编辑后补充认证。</DialogDescription></DialogHeader>
           <p>新增 {preview?.data.connections} 个连接、{preview?.data.groups} 个分组，生成 {preview?.data.regenerated} 个新标识。</p>
           {!!preview?.data.orphaned && <p>有 {preview.data.orphaned} 项找不到上级分组，将放到顶层。</p>}
+          {foreignDirectories.length > 0 && <Alert><AlertDescription>
+            <p>有 {foreignDirectories.length} 个本地连接的目录格式与当前平台不符。导入后请编辑起始目录。</p>
+            <ul className="max-h-24 list-disc overflow-y-auto ps-4 wrap-anywhere">
+              {foreignDirectories.map((asset) => <li key={asset.id}>{asset.name} · {asset.directory}</li>)}
+            </ul>
+          </AlertDescription></Alert>}
           {importError && <Alert variant="destructive"><AlertDescription>{importError}</AlertDescription></Alert>}
           <DialogFooter><Button variant="outline" onClick={() => setPreview(null)}>取消</Button><Button onClick={() => {
             if (!preview) return
