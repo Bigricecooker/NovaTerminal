@@ -197,6 +197,7 @@ app.once('browser-window-created', (_event, window) => {
       await delay(150)
       await menu('filler7')
       await delay(150)
+      assert.equal(await evaluate('Boolean(document.querySelector(\'[role="alertdialog"], [role="dialog"]\'))'), false, 'Releasing the right button must not select a menu item')
       const bounds = await evaluate('(() => { const r=document.querySelector(\'[role="menu"]\').getBoundingClientRect(); return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:innerWidth,height:innerHeight}; })()')
       assert.ok(bounds.left >= 0 && bounds.top >= 0 && bounds.right <= bounds.width && bounds.bottom <= bounds.height)
       await fs.mkdir(path.join(__dirname,'../test-results'),{recursive:true})
@@ -270,7 +271,9 @@ app.once('browser-window-created', (_event, window) => {
       loaded = once(page, 'did-finish-load'); page.reload(); await loaded
       await wait('Boolean(document.querySelector(\'button[aria-label="连接 新本地目录"]\'))')
       await evaluate('window.__ui = {events:[],output:""}; window.novaTerminal.onEvent(event => { window.__ui.events.push(event); if(event.message?.type === "output") window.__ui.output += event.message.data; }); void 0')
-      await click('button[aria-label="新建本地终端"]'); await click('button[aria-label="新建本地终端"]')
+      await click('button[aria-label="新建本地终端"]')
+      await wait('window.__ui.events.filter(e => e.message?.type === "ready").length === 1')
+      await click('button[aria-label="新建本地终端"]')
       await wait('window.__ui.events.filter(e => e.message?.type === "ready").length === 2')
       await evaluate('window.__ui.closedBefore = window.__ui.events.filter(e => e.closed).length')
       const shellCommand = process.platform === 'win32' ? "$novaMoveValue='NOVA_SESSION_SAVED'; Write-Output $novaMoveValue\r" : "nova_move_value='NOVA_SESSION_SAVED'; echo $nova_move_value\r"
