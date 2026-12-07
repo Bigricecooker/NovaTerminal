@@ -117,14 +117,19 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
       } else {
         name = posix.basename(request.path)
         if (!remoteName(name)) throw new Error('远端文件名无效。')
-        const info = await call<import('ssh2').Stats>((callback) => channel.lstat(request.path, callback))
+        const listed = await call<import('ssh2').Stats>((callback) => channel.lstat(request.path, callback))
+        if (!listed.isFile()) throw new Error('只支持下载普通文件。')
+        const handle = await call<Buffer>((callback) => channel.open(request.path, 'r', callback))
+        // The operation's SFTP channel also releases the handle on preflight failure.
+        const info = await call<import('ssh2').Stats>((callback) => channel.fstat(handle, callback))
         if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size < 0) throw new Error('只支持下载普通文件。')
+        if (info.size !== listed.size) throw new Error('源文件大小已变化，请重试。')
         total = info.size
         const temp = join(dirname(localPath), `.novaterminal-${randomUUID()}.part`)
         const file = await open(temp, 'wx', 0o600)
         temporary = temp
         try {
-          await finishTransfer(pipeline(channel.createReadStream(request.path, { highWaterMark: 65_536 }), meter(total), file.createWriteStream({ autoClose: true, highWaterMark: 65_536 }), { signal }))
+          await finishTransfer(pipeline(channel.createReadStream(request.path, { handle, highWaterMark: 65_536 }), meter(total), file.createWriteStream({ autoClose: true, highWaterMark: 65_536 }), { signal }))
         } finally { await file.close() }
         signal.throwIfAborted()
         await link(temp, localPath)

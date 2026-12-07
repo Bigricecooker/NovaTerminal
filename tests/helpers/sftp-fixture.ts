@@ -11,6 +11,7 @@ export async function sftpFixture() {
   let slow = false
   let nextDirectoryGate: Promise<void> | undefined
   let nextFileCloseGate: Promise<void> | undefined
+  let nextFileStat: { mode?: number; size?: number } | undefined
   let supported = true
   let extraNames: string[] = []
   let authentications = 0
@@ -50,7 +51,9 @@ export async function sftpFixture() {
         })
         channel.on('FSTAT', (id, handle) => {
           const resource = handles.get(handle.toString())
-          if (resource) channel.attrs(id, attrs(resource.path)); else channel.status(id, status.FAILURE)
+          if (!resource) { channel.status(id, status.FAILURE); return }
+          channel.attrs(id, { ...attrs(resource.path), ...nextFileStat })
+          nextFileStat = undefined
         })
         channel.on('OPENDIR', (id, path) => {
           const actual = pathOf(path)
@@ -122,6 +125,7 @@ export async function sftpFixture() {
     authCount: () => authentications, channelCount: () => channels,
     holdNextDirectory: (gate: Promise<void>) => { nextDirectoryGate = gate },
     holdNextFileClose: (gate: Promise<void>) => { nextFileCloseGate = gate },
+    overrideNextFileStat: (stat: { mode?: number; size?: number }) => { nextFileStat = stat },
     slow: (value: boolean) => { slow = value }, supported: (value: boolean) => { supported = value }, names: (value: string[]) => { extraNames = value },
     close: async () => { for (const connection of connections) connection.end(); await new Promise<void>((resolve) => server.close(() => resolve())) },
   }
