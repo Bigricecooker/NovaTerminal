@@ -13,12 +13,25 @@ test('exit confirmation deduplicates, ignores stale replies, survives human thin
   try {
     exit.begin(true); exit.begin(true)
     assert.deepEqual(requests, [1])
-    exit.reply(99, 'exit'); assert.equal(finished, 0)
-    for (let i = 0; i < 10; i++) { time += 1000; exit.reply(1, 'ack'); exit.tick() }
+    assert.equal(exit.reply(99, 'exit'), false); assert.equal(finished, 0)
+    for (let i = 0; i < 10; i++) { time += 1000; assert.equal(exit.reply(1, 'ack'), true); exit.tick() }
     assert.equal(finished, 0)
-    exit.reply(1, 'cancel'); assert.equal(exit.pending(), false)
-    exit.begin(true); exit.reply(1, 'exit'); assert.equal(finished, 0)
-    exit.reply(2, 'exit'); exit.reply(2, 'exit'); assert.equal(finished, 1)
+    assert.equal(exit.reply(1, 'cancel'), true); assert.equal(exit.pending(), false)
+    assert.equal(exit.reply(1, 'cancel'), false)
+    exit.begin(true); assert.equal(exit.reply(1, 'exit'), false); assert.equal(finished, 0)
+    assert.equal(exit.reply(2, 'exit'), true); assert.equal(exit.reply(2, 'cancel'), false); assert.equal(finished, 1)
+  } finally { exit.dispose() }
+})
+test('forced exit interrupts a pending confirmation dialog', () => {
+  let finished = 0
+  const exit = createExitCoordinator(() => {}, () => { finished++ }, () => 0)
+  try {
+    exit.begin(true)
+    assert.equal(exit.pending(), true)
+    exit.begin(false)
+    assert.equal(exit.pending(), false)
+    assert.equal(finished, 1)
+    assert.equal(exit.reply(1, 'cancel'), false)
   } finally { exit.dispose() }
 })
 test('unresponsive renderers time out and crashed renderers finish pending exit', () => {

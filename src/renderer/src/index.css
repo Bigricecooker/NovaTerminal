@@ -21,11 +21,12 @@ html, body, #root {
     -webkit-app-region: no-drag;
 }
 
-/* Modal controls can overlap the frameless title bar's native drag region. */
+/* Modal and menu overlays can overlap the frameless title bar's native drag region. */
 [data-slot="dialog-overlay"],
 [data-slot="dialog-content"],
 [data-slot="alert-dialog-overlay"],
-[data-slot="alert-dialog-content"] {
+[data-slot="alert-dialog-content"],
+[data-slot="context-menu-content"] {
     -webkit-app-region: no-drag;
 }
 

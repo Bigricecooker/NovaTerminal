@@ -69,9 +69,11 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
   useEffect(() => {
     if (!container.current) return
     const element = container.current
+    const initial = settingsRef.current
     const terminal = new Terminal({
-      cursorBlink: true, fontFamily: 'Cascadia Mono, Consolas, Menlo, monospace',
-      fontSize: 14, lineHeight: 1.25, scrollback: 5_000,
+      cursorStyle: initial.cursorStyle, cursorBlink: initial.cursorBlink,
+      fontFamily: FONT_STACKS[initial.fontFamily], fontSize: initial.fontSize,
+      lineHeight: initial.lineHeight, scrollback: initial.scrollback,
       theme: terminalTheme(), allowProposedApi: false,
       allowTransparency: false, disableStdin: true,
     })
@@ -138,7 +140,9 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
     }
     copyAction.current = () => { void copy() }
     pasteAction.current = () => { void paste() }
+    const nativeCopy = (event: ClipboardEvent) => { event.preventDefault(); event.stopImmediatePropagation(); void copy() }
     const nativePaste = (event: ClipboardEvent) => { event.preventDefault(); event.stopImmediatePropagation(); void paste() }
+    element.addEventListener('copy', nativeCopy, true)
     element.addEventListener('paste', nativePaste, true)
     const startSelection = () => { selecting = true }
     const finishSelection = () => { const wasSelecting = selecting; selecting = false; if (wasSelecting && !searchOpenRef.current && settingsRef.current.copyOnSelect) void copy() }
@@ -270,6 +274,7 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
       pasteApproval.current = null
       clearTimeout(selectionTimer)
       selectionSubscription.dispose()
+      element.removeEventListener('copy', nativeCopy, true)
       element.removeEventListener('paste', nativePaste, true)
       element.removeEventListener('pointerdown', startSelection)
       window.removeEventListener('pointerup', finishSelection)
@@ -352,7 +357,12 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
       <div className="relative min-h-0 min-w-0 flex-1 bg-terminal-background">
         <div ref={container} className="absolute inset-0 overflow-hidden p-3 sm:p-4" aria-label={`${label}输入输出`} />
       </div>
-      </ContextMenuTrigger><ContextMenuContent onCloseAutoFocus={(event) => { event.preventDefault(); if (!pasteApproval.current) controls.current?.terminal.focus() }}>
+      </ContextMenuTrigger><ContextMenuContent onCloseAutoFocus={(event) => {
+        event.preventDefault()
+        if (pasteApproval.current) return
+        if (searchOpenRef.current) container.current?.closest('section')?.querySelector<HTMLInputElement>('[role="search"] input')?.focus()
+        else controls.current?.terminal.focus()
+      }}>
         <ContextMenuGroup>
           <ContextMenuItem disabled={!selection} onSelect={() => copyAction.current()}>复制</ContextMenuItem>
           <ContextMenuItem disabled={session.phase !== 'running'} onSelect={() => pasteAction.current()}>粘贴</ContextMenuItem>

@@ -15,17 +15,19 @@ export function createExitCoordinator(request: (id: number) => void, finish: () 
   }
   return {
     begin: (confirm: boolean) => {
-      if (done || pending) return
+      if (done) return
       if (!confirm) { complete(); return }
+      if (pending) return
       pending = { id: ++nextId, lastAck: now() }
       request(pending.id)
       timer = setInterval(tick, 1_000)
     },
-    reply: (id: number, action: 'ack' | 'cancel' | 'exit') => {
-      if (!pending || pending.id !== id || done) return
+    reply: (id: number, action: 'ack' | 'cancel' | 'exit'): boolean => {
+      if (!pending || pending.id !== id || done) return false
       if (action === 'ack') pending.lastAck = now()
       else if (action === 'exit') complete()
       else { pending = null; clearInterval(timer) }
+      return true
     },
     unavailable: () => { if (pending) complete() },
     tick,

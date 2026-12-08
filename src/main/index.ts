@@ -55,8 +55,7 @@ const sessions = createDesktopSessions(
 const exit = createExitCoordinator((id) => {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(EXIT_CHANNELS.request, id)
 }, () => {
-  quitting = true
-  void sessions.shutdown().finally(() => app.quit())
+  void sessions.shutdown().finally(() => { quitting = true; app.quit() })
 })
 function requestExit() {
   exit.begin(Boolean(settings?.get().confirmExit && window && !window.isDestroyed() && !window.webContents.isDestroyed()))
@@ -113,7 +112,9 @@ app.on('second-instance', () => {
 })
 
 if (primaryInstance) void app.whenReady().then(async () => {
-  Menu.setApplicationMenu(null)
+  Menu.setApplicationMenu(process.platform === 'darwin'
+    ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }])
+    : null)
   settings = createSettingsStore(join(app.getPath('userData'), 'settings', dev ? 'development.json' : 'desktop.json'), platform)
   ipcMain.on(SETTINGS_CHANNELS.initial, (event) => {
     try { authorize(event); event.returnValue = settingsSnapshot() } catch { event.returnValue = null }
@@ -183,8 +184,8 @@ if (primaryInstance) void app.whenReady().then(async () => {
     authorize(event)
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || !['ack', 'cancel', 'exit'].includes(String(action))) throw new Error('无效的退出响应。')
     if (action === 'ack' || action === 'cancel' || action === 'exit') {
-      exit.reply(id, action)
-      if (action === 'cancel' && process.connected) process.send?.({ type: 'app:quit-cancelled' })
+      const handled = exit.reply(id, action)
+      if (handled && action === 'cancel' && process.connected) process.send?.({ type: 'app:quit-cancelled' })
     }
   })
   ipcMain.handle(CLIPBOARD_CHANNELS.read, async (event) => {

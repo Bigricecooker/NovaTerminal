@@ -123,7 +123,8 @@ export function TerminalWorkspace({ dark, settings, platform, visible, onSetting
           }}>
           <AlertDialogHeader><AlertDialogTitle>{confirm?.kind === 'exit' ? '退出 NovaTerminal？' : '关闭运行中的会话？'}</AlertDialogTitle>
             <AlertDialogDescription>{confirm?.kind === 'exit' ? `仍有 ${activeCount} 个会话活动，退出会断开全部会话。` : '关闭会断开此会话并清除终端输出，已保存的连接不受影响。'}</AlertDialogDescription></AlertDialogHeader>
-          <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={() => {
+          <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={(event) => {
+            event.preventDefault()
             if (confirm?.kind === 'tab') closeTab(confirm.id)
             else if (confirm) void window.novaExit?.reply(confirm.id, 'exit')
             setConfirm(null)
