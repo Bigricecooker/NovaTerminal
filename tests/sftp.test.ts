@@ -67,8 +67,10 @@ test('real SFTP shares SSH trust, streams files, protects existing targets, canc
   await assert.rejects(client.sftp({ operation: 'download', path: '/home/test/上传.bin', localPath: changed }), /大小已变化/)
   assert.ok(!(await readdir(temporary)).includes('changed.bin'))
   assert.ok(client.progress().some((event) => event.transferred === content.length && event.total === content.length))
-  await assert.rejects(client.sftp({ operation: 'upload', path: '/home/test', localPath: source }), /SFTP 操作失败/)
-  await assert.rejects(client.sftp({ operation: 'download', path: '/home/test/hello.txt', localPath: destination }), /SFTP 操作失败/)
+  const beforeConflict = client.progress().length
+  await assert.rejects(client.sftp({ operation: 'upload', path: '/home/test', localPath: source }), /远端目标文件已存在/)
+  await assert.rejects(client.sftp({ operation: 'download', path: '/home/test/hello.txt', localPath: destination }), /本地目标文件已存在/)
+  assert.equal(client.progress().length, beforeConflict)
   assert.deepEqual(await readFile(destination), content)
   assert.deepEqual(remote.files.get('/home/test/上传.bin'), content)
   assert.ok([...remote.files.keys()].every((name) => !name.endsWith('.part')))
@@ -80,10 +82,17 @@ test('real SFTP shares SSH trust, streams files, protects existing targets, canc
   assert.equal((await readFile(emptyDownload)).length, 0)
   remote.slow(true)
   const before = client.progress().length
+  const raced = join(temporary, 'raced.bin')
+  const race = assert.rejects(client.sftp({ operation: 'download', path: '/home/test/上传.bin', localPath: raced }), /本地目标文件已存在/)
+  await wait(() => client.progress().slice(before).some((event) => event.transferred > 0))
+  await writeFile(raced, 'winner', { flag: 'wx' })
+  await race
+  assert.equal(await readFile(raced, 'utf8'), 'winner')
+  const beforeCancel = client.progress().length
   const cancelled = client.sftp({ operation: 'download', path: '/home/test/上传.bin', localPath: join(temporary, 'cancel.bin') })
   const rejected = assert.rejects(cancelled, /取消/)
   assert.throws(() => client.sftp({ operation: 'list', path: '.' }), /其他文件操作/)
-  await wait(() => client.progress().slice(before).some((event) => event.transferred > 0))
+  await wait(() => client.progress().slice(beforeCancel).some((event) => event.transferred > 0))
   client.send({ type: 'input', data: 'SFTP_SHELL_ALIVE' })
   await wait(() => client.output().includes('SFTP_SHELL_ALIVE'))
   let releaseClose = () => {}

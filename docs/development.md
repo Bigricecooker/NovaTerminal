@@ -91,7 +91,7 @@ React / xterm.js ⇄ 沙箱 preload ⇄ 主进程 IPC 校验
 
 文件传输复用 `ssh-session` 的已认证 Client，每项操作创建独立 SFTP channel。浏览、上传、下载经单独 IPC 进入 `createDesktopSessions`，校验会话归属、SSH 就绪状态与每会话单操作限制；主进程系统对话框决定本地路径，会话进程直接流式读写文件，renderer 只收到有界列表、结果与节流字节进度。主进程不把传输数据转为 JSON，也不把本地路径返回页面。
 
-目录通过 opendir / readdir(handle) 逐批读取，兼容当前 ssh2 版本的 EOF 状态码。传输使用 pipeline 和 AbortController；请求空闲 30 秒取消，关闭 SSH 等待取消与临时文件清理，再结束 utility process。上传先独占写临时文件再用标准 SFTP rename；下载先写同目录临时文件再通过 link 非覆盖发布。安全边界与故障残留见安全说明。
+目录通过 opendir / readdir(handle) 逐批读取，兼容当前 ssh2 版本的 EOF 状态码。传输使用 pipeline 和 AbortController；请求空闲 30 秒取消，关闭 SSH 等待取消与临时文件清理，再结束 utility process。上传和下载先检查目标，仅在远端返回 NO_SUCH_FILE 或本地返回 ENOENT 时继续。上传先独占写临时文件再用标准 SFTP rename；下载先写同目录临时文件再通过 link 非覆盖发布。安全边界与故障残留见安全说明。
 
 SSH 标签通过 xterm 的同步 OSC 7 处理器保存最近一次有效目录报告，使用现有终端输出链路。并排或上下排列的文件面板只在当前标签可见、跟随开启且没有文件操作时读取最新目录。200ms 内的报告合并处理，同一目录失败后可显式刷新。切换标签不会串用报告，重连创建的新会话重新开始跟踪。
 

@@ -132,7 +132,7 @@ app.once('browser-window-created', (_event, window) => {
       await fs.writeFile(path.join(__dirname, '../test-results/sftp-dark-small.png'), (await window.webContents.capturePage()).toPNG())
       assert.ok(await evaluate(inPanel('.getBoundingClientRect().right <= innerWidth')))
       await click('上传文件')
-      await wait('document.querySelector(\'[role="alert"]\')?.textContent.includes("SFTP 操作失败")')
+      await wait('document.querySelector(\'[role="alert"]\')?.textContent.includes("远端目标文件已存在")')
       assert.deepEqual(remote.files.get('/home/test/upload.bin'), content)
       remote.files.set('/home/test/slow.bin', Buffer.alloc(1_000_000, 7)); remote.slow(true)
       await click('刷新')

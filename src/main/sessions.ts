@@ -99,8 +99,12 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
         if (raw.type === 'sftp-progress') progress(current.owner, { id, transferred: raw.transferred, total: raw.total })
         else {
           delete current.file
-          if (raw.error || !raw.result) file.reject(new Error(raw.error ?? 'SFTP 响应无效。'))
-          else file.resolve(raw.result)
+          if (raw.error || !raw.result) {
+            const error = new Error(raw.error ?? 'SFTP 响应无效。')
+            // Electron logs rejected IPC handlers, including local paths in their stack.
+            error.stack = error.message
+            file.reject(error)
+          } else file.resolve(raw.result)
         }
         return
       }
