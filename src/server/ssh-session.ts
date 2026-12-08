@@ -18,6 +18,9 @@ export function createSshSession(
   const client = new Client()
   const files = createSftpOperations(client, sendSftp)
   let channel: ClientChannel | undefined
+  let keyboardPassword = options.auth.method === 'password' ? options.auth.password : undefined
+  let triedKeyboard = false
+  const interactiveError = '服务器要求交互式或多因素验证，当前版本暂不支持。'
   let finished = false
   let pending = 0
   let paused = false
@@ -31,6 +34,7 @@ export function createSshSession(
   const close = (): Promise<void> => {
     if (closing) return closing
     finished = true
+    keyboardPassword = undefined
     clearInterval(watchdog)
     verification = undefined
     closing = files.close().finally(() => { channel?.destroy(); client.destroy() })
@@ -77,10 +81,33 @@ export function createSshSession(
       }).catch(() => fail('无法读取 SSH 主机指纹记录，连接已阻止。'))
     },
     ...(options.auth.method === 'password'
-      ? { password: options.auth.password, authHandler: ['password'] }
+      ? {
+          password: options.auth.password, tryKeyboard: true,
+          authHandler(methods, partial) {
+            if (!methods) return 'password'
+            if (partial) { fail(interactiveError); return false }
+            if (!triedKeyboard && methods.includes('keyboard-interactive')) {
+              triedKeyboard = true
+              return 'keyboard-interactive'
+            }
+            return false
+          },
+        }
       : { privateKey: options.auth.privateKey, passphrase: options.auth.passphrase, authHandler: ['publickey'] }),
   }
 
+  client.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
+    const prompt = prompts[0]
+    if (!finished && keyboardPassword !== undefined && prompts.length === 1 && prompt?.echo === false
+      && /^(?:password:|密码：)$/i.test(prompt.prompt.trim())) {
+      const secret = keyboardPassword
+      keyboardPassword = undefined
+      finish([secret])
+      return
+    }
+    finish([])
+    fail(interactiveError)
+  })
   client.on('error', (error: Error & { level?: string }) => {
     fail(error.level === 'client-authentication'
       ? 'SSH 认证失败，请检查用户名、密码或私钥。'
@@ -91,6 +118,7 @@ export function createSshSession(
   })
   client.on('ready', () => {
     // Do not retain authentication material in our connection configuration.
+    keyboardPassword = undefined
     delete config.password
     delete config.privateKey
     delete config.passphrase

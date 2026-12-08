@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import ssh2, { type Server as SshServer, type Connection, type ServerChannel } from 'ssh2'
+import ssh2, { type Server as SshServer, type Connection, type AuthContext, type ServerChannel } from 'ssh2'
 import { sessionHarness } from './helpers/session-client.ts'
 import { HIGH_WATER, type SshOptions } from '../src/shared/terminal-protocol.ts'
 import { terminalInputChunks } from '../src/shared/terminal-input.ts'
@@ -25,7 +25,7 @@ async function wait(condition: () => boolean) {
   }
 }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, authenticate?: (context: AuthContext) => void) {
   const directory = await mkdtemp(join(tmpdir(), 'nova-ssh-test-'))
   const harness = sessionHarness(t, directory)
   const remotes: SshServer[] = []
@@ -43,6 +43,7 @@ async function fixture(t: TestContext) {
       connection.on('close', () => connections.delete(connection))
       connection.on('authentication', (context) => {
         authentications++
+        if (authenticate) { authenticate(context); return }
         if (context.username !== 'nova-test') { context.reject(); return }
         if (context.method === 'password' && context.password === 'test-password') { context.accept(); return }
         if (context.method === 'publickey' && !(publicKey instanceof Error)
@@ -318,3 +319,37 @@ test('concurrent first-trust requests serialize host records without losing or r
   await Promise.all([first.ready(), second.ready()])
   assert.equal((await readdir(server.directory)).length, 1)
 })
+
+for (const scenario of ['password', 'otp', 'echo', 'multiple', 'repeated', 'partial']) {
+  test(`keyboard-interactive handles ${scenario} without disclosing extra answers`, async (t) => {
+    const answers: string[] = []
+    let challenges = 0
+    const server = await fixture(t, (auth) => {
+      if (auth.method !== 'keyboard-interactive') {
+        auth.reject(['keyboard-interactive'], scenario === 'partial')
+        return
+      }
+      challenges++
+      const prompt = { prompt: scenario === 'otp' ? 'OTP:' : 'Password: ', echo: scenario === 'echo' }
+      auth.prompt([], () => auth.prompt(scenario === 'multiple' ? [prompt, prompt] : [prompt], (first) => {
+        answers.push(...first)
+        if (scenario === 'repeated') auth.prompt([prompt], (next) => { answers.push(...next); auth.reject() })
+        else if (scenario === 'password' && first[0] === 'test-password') auth.accept()
+        else auth.reject()
+      }))
+    })
+    const client = await server.connect()
+    await client.trust()
+    if (scenario === 'password') {
+      await client.ready()
+      client.send({ type: 'input', data: 'PAM_OK' })
+      await wait(() => client.output().includes('ECHO:PAM_OK'))
+    } else {
+      await wait(() => client.messages.some((message) => message.type === 'error'))
+      assert.ok(client.messages.some((message) => message.type === 'error' && message.message.includes('多因素')))
+      assert.ok(!client.messages.some((message) => message.type === 'ready'))
+    }
+    assert.equal(challenges, scenario === 'partial' ? 0 : 1)
+    assert.deepEqual(answers, ['password', 'repeated'].includes(scenario) ? ['test-password'] : [])
+  })
+}
