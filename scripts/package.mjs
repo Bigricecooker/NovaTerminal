@@ -15,7 +15,9 @@ const outputs = await packager({
   ignore: (filename) => {
     if (!filename) return false
     const normalized = filename.replaceAll('\\', '/').replace(/^\/+/, '')
-    if (normalized === 'node_modules/.cache' || normalized.startsWith('node_modules/.cache/')) return true
+    if (/^node_modules\/(?:\.bin|\.vite|\.vite-temp|\.tmp|\.cache|\.package-lock\.json)(?:\/|$)/.test(normalized)) return true
+    const target = /^node_modules\/node-pty\/prebuilds\/([^/]+)/.exec(normalized)?.[1]
+    if (target && target !== `${process.platform}-${process.arch}`) return true
     const root = normalized.split('/')[0]
     return root ? !keep.has(root) : false
   },
