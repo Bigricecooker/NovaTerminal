@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { MAX_BUFFER, MAX_SESSIONS, SSH_START_TIMEOUT, parseServerMessage, type SavedSshConnection, type SshOptions } from '../shared/terminal-protocol.ts'
+import { MAX_BUFFER, MAX_SESSIONS, SSH_START_TIMEOUT, validateServerMessage, type SavedSshConnection, type SshOptions } from '../shared/terminal-protocol.ts'
 import type { DesktopEvent } from '../shared/desktop-api.ts'
 import { desktopMessage, sessionId } from './security.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/settings.ts'
@@ -104,7 +104,7 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
         }
         return
       }
-      const message = parseServerMessage(JSON.stringify(raw))
+      const message = validateServerMessage(raw)
       if (!message) { fail(id, '终端会话返回无效消息。'); return }
       if (message.type === 'output') {
         current.pending += message.data.length
@@ -186,7 +186,9 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
     },
     cancelSftp: (owner: number, id: unknown) => {
       const current = owned(owner, id)
-      if (current.file) current.worker?.postMessage({ type: 'sftp-cancel' })
+      if (current.file) {
+        try { current.worker?.postMessage({ type: 'sftp-cancel' }) } catch { /* Worker already exited. */ }
+      }
     },
     close: (owner: number, id: unknown) => {
       if (sessionId(id) && !sessions.has(id)) return

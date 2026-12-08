@@ -76,9 +76,7 @@ function fingerprint(value: unknown): value is string {
   return typeof value === 'string' && /^SHA256:[A-Za-z0-9+/]{43}$/.test(value)
 }
 
-export function parseClientMessage(raw: string): ClientMessage | null {
-  let value: unknown
-  try { value = JSON.parse(raw) } catch { return null }
+export function validateClientMessage(value: unknown): ClientMessage | null {
   if (!isRecord(value)) return null
   switch (value.type) {
     case 'clear': return { type: 'clear' }
@@ -119,9 +117,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
   }
 }
 
-export function parseServerMessage(raw: string): ServerMessage | null {
-  let value: unknown
-  try { value = JSON.parse(raw) } catch { return null }
+export function validateServerMessage(value: unknown): ServerMessage | null {
   if (!isRecord(value)) return null
   switch (value.type) {
     case 'host-key':

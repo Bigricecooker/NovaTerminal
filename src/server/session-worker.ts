@@ -2,13 +2,13 @@ import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { statSync } from 'node:fs'
 import { spawn, type IPty, type IDisposable } from 'node-pty'
-import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, parseClientMessage, type ServerMessage } from '../shared/terminal-protocol.ts'
+import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, validateClientMessage, type ServerMessage } from '../shared/terminal-protocol.ts'
 
 import { createKnownHosts, type KnownHosts } from './known-hosts.ts'
 import { createSshSession, type SshSession } from './ssh-session.ts'
 import { resolveLocalShell } from './local-shell.ts'
 import { sftpRequest, type SftpEvent } from '../shared/sftp.ts'
-import { parseDesktopMessage, type InputResult } from '../shared/terminal-input.ts'
+import { validateInputBatch, type InputResult } from '../shared/terminal-input.ts'
 import { createPtyInput } from './pty-input.ts'
 
 export type WorkerTransport = {
@@ -72,8 +72,8 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
     if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'input-batch') {
       if (!('requestId' in raw) || typeof raw.requestId !== 'number' || !Number.isSafeInteger(raw.requestId)
         || !('messages' in raw)) { fail('终端收到无效消息。'); return }
-      const messages = parseDesktopMessage(JSON.stringify(raw.messages))
-      if (!Array.isArray(messages)) { fail('终端收到无效消息。'); return }
+      const messages = validateInputBatch(raw.messages)
+      if (!messages) { fail('终端收到无效消息。'); return }
       const data = Buffer.concat(messages.map((message) => Buffer.from(message.data, message.binary ? 'latin1' : 'utf8')))
       try {
         const accepted = (ssh ?? ptyInput)?.writeInput(data) ?? false
@@ -81,7 +81,7 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
       } catch { fail('无法写入终端，会话已关闭。') }
       return
     }
-    const message = parseClientMessage(JSON.stringify(raw))
+    const message = validateClientMessage(raw)
     if (!message || message.type === 'input' || (message.type !== 'start' && !pty && !ssh)) { fail('终端收到无效消息。'); return }
     try {
       if (ssh) { ssh.handle(message); return }

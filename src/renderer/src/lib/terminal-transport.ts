@@ -1,4 +1,4 @@
-import { parseServerMessage, type ClientMessage, type ServerMessage } from '../../../shared/terminal-protocol.ts'
+import { validateServerMessage, type ClientMessage, type ServerMessage } from '../../../shared/terminal-protocol.ts'
 import { MAX_PENDING_INPUT, terminalInputChunks, type InputMessage } from '../../../shared/terminal-input.ts'
 import { MAX_PASTE } from '../../../shared/terminal-interactions.ts'
 
@@ -17,7 +17,7 @@ export function createTerminalTransport(events: Events, api: DesktopTerminalApi 
     if (disposed || event.id !== id) return
     if ('closed' in event) { ready = false; events.close() }
     else {
-      const message = parseServerMessage(JSON.stringify(event.message))
+      const message = validateServerMessage(event.message)
       if (message) events.message(message)
       else events.error()
     }
