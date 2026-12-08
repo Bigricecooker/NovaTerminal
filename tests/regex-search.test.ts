@@ -11,6 +11,11 @@ test('regex matching supports case, direction, anchors and wrap-around', () => {
   assert.deepEqual(matchRegex({ ...request, previous: true }).match, { line: 2, start: 5, end: 11 })
   assert.deepEqual(matchRegex({ ...request, previous: true, anchor: { line: 1, offset: 11 } }).match, { line: 0, start: 6, end: 12 })
   assert.deepEqual(matchRegex({ ...request, anchor: { line: 3, offset: 0 } }).match, { line: 0, start: 6, end: 12 })
+  assert.deepEqual(matchRegex({ lines: ['aa bb aa'], query: 'aa', caseSensitive: true, previous: false, anchor: { line: 0, offset: 2 } }).match, { line: 0, start: 6, end: 8 })
+  assert.deepEqual(matchRegex({ lines: ['aa bb aa'], query: 'aa', caseSensitive: true, previous: false, anchor: { line: 0, offset: 7 } }).match, { line: 0, start: 0, end: 2 })
+  assert.deepEqual(matchRegex({ lines: ['aa bb aa'], query: 'aa', caseSensitive: true, previous: true, anchor: { line: 0, offset: 6 } }).match, { line: 0, start: 0, end: 2 })
+  assert.deepEqual(matchRegex({ lines: ['aa bb aa'], query: 'aa', caseSensitive: true, previous: true, anchor: { line: 0, offset: 0 } }).match, { line: 0, start: 6, end: 8 })
+  assert.equal(matchRegex({ lines: [], query: 'aa', caseSensitive: true, previous: false, anchor: { line: 0, offset: 0 } }).match, null)
 })
 
 test('invalid, empty-width and Unicode regular expressions complete deterministically', () => {

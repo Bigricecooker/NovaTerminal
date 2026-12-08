@@ -16,11 +16,20 @@ export function createRegexSearch(terminal: Terminal) {
         let done = false
         let worker: Worker | undefined
         let timer: ReturnType<typeof setTimeout> | undefined
+        let channel: MessageChannel | undefined
+        const closeChannel = () => {
+          if (!channel) return
+          channel.port1.onmessage = null
+          channel.port1.close()
+          channel.port2.close()
+          channel = undefined
+        }
         const listeners: { dispose: () => void }[] = []
         const finish = (message: string) => {
           if (done) return
           done = true
           clearTimeout(timer)
+          closeChannel()
           if (worker) {
             worker.onmessage = null
             worker.onerror = null
@@ -42,25 +51,37 @@ export function createRegexSearch(terminal: Terminal) {
         const snapshot = () => {
           try { readSnapshot() } catch { finish('无法搜索当前缓冲区') }
         }
+        const scheduleSnapshot = () => {
+          if (!channel) {
+            channel = new MessageChannel()
+            channel.port1.onmessage = snapshot
+          }
+          channel.port2.postMessage(null)
+        }
         const readSnapshot = () => {
           if (done) return
-          const until = Math.min(row + 128, buffer.length)
-          for (; row < until; row++) {
-            const line = buffer.getLine(row)
-            if (!line) continue
-            const next = buffer.getLine(row + 1)
-            let text = line.translateToString(!next?.isWrapped, 0, terminal.cols)
-            // xterm inserts a padding cell when a wide character wraps at the right edge.
-            const tail = line.getCell(terminal.cols - 1)
-            if (next?.isWrapped && tail?.getCode() === 0 && tail.getWidth() === 1 && next.getCell(0)?.getWidth() === 2) text = text.slice(0, -1)
-            size += text.length
-            if (size > MAX_TEXT) { finish('缓冲区过大，请缩小回滚行数后重试正则搜索'); return }
-            let logical = lines.at(-1)
-            if (!line.isWrapped || !logical) { logical = { text: '', fragments: [] }; lines.push(logical) }
-            logical.text += text
-            logical.fragments.push({ row, text })
+          const startedAt = performance.now()
+          while (row < buffer.length) {
+            const until = Math.min(row + 128, buffer.length)
+            for (; row < until; row++) {
+              const line = buffer.getLine(row)
+              if (!line) continue
+              const next = buffer.getLine(row + 1)
+              let text = line.translateToString(!next?.isWrapped, 0, terminal.cols)
+              // xterm inserts a padding cell when a wide character wraps at the right edge.
+              const tail = line.getCell(terminal.cols - 1)
+              if (next?.isWrapped && tail?.getCode() === 0 && tail.getWidth() === 1 && next.getCell(0)?.getWidth() === 2) text = text.slice(0, -1)
+              size += text.length
+              if (size > MAX_TEXT) { finish('缓冲区过大，请缩小回滚行数后重试正则搜索'); return }
+              let logical = lines.at(-1)
+              if (!line.isWrapped || !logical) { logical = { text: '', fragments: [] }; lines.push(logical) }
+              logical.text += text
+              logical.fragments.push({ row, text })
+            }
+            // Yield via MessageChannel to keep frames responsive without HTML timer's 4ms clamp.
+            if (row < buffer.length && performance.now() - startedAt >= 8) { scheduleSnapshot(); return }
           }
-          if (row < buffer.length) { timer = setTimeout(snapshot, 0); return }
+          closeChannel()
           let anchor = { line: lines.length, offset: 0 }
           for (let index = 0; index < lines.length; index++) {
             let offset = 0
