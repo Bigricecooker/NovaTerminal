@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { test } from 'node:test'
 import { APP_URL, DEV_URL, assetPath, desktopMessage, trustedFrame, windowAction } from '../src/main/security.ts'
 import { createDesktopSessions, type SessionProcess } from '../src/main/sessions.ts'
-import type { DesktopEvent } from '../src/shared/desktop-api.ts'
+import { publicErrorMessage, type DesktopEvent } from '../src/shared/desktop-api.ts'
 import { DEFAULT_SETTINGS } from '../src/shared/settings.ts'
 import { terminalInputChunks } from '../src/shared/terminal-input.ts'
 
@@ -31,6 +31,7 @@ test('desktop resource protocol rejects foreign hosts and escaped asset paths', 
     assert.equal(assetPath(root, url), null)
   }
   assert.equal(desktopMessage({ type: 'clear' }), null)
+  assert.equal(desktopMessage('{bad'), null)
   assert.equal(desktopMessage('x'.repeat(262_145)), null)
   assert.equal(desktopMessage('{"type":"exec","command":"anything"}'), null)
 })
@@ -200,6 +201,16 @@ test('main sends the whole paste and refunds rate capacity if the worker refuses
     assert.equal(await sessions.send(1, id, batch), true)
     assert.deepEqual(worker.sent.at(-1), { type: 'input-batch', requestId: 4, messages: JSON.parse(batch) })
   } finally { sessions.dispose(); worker.kill() }
+})
+
+test('public error filtering preserves localized SFTP, SSH and Shell messages while hiding internals', () => {
+  const fallback = '操作失败。'
+  for (const message of ['已取消文件操作。', 'SFTP 操作超时，请检查网络后重试。', 'SSH 会话已关闭，文件操作已取消。', 'Shell无效。']) {
+    assert.equal(publicErrorMessage(new Error(`Error invoking remote method 'sftp:upload': Error: ${message}`), fallback), message)
+  }
+  for (const raw of [new Error('ENOENT: /secret/path'), new Error('SFTP error: /etc/passwd'), new Error('SSH handshake failed'), 'plain string', null]) {
+    assert.equal(publicErrorMessage(raw, fallback), fallback)
+  }
 })
 
 test('desktop input batches reject invalid tails and oversized or non-input messages', () => {

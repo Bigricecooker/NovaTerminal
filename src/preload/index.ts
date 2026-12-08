@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import { DESKTOP_CHANNELS, WINDOW_CHANNELS, DIRECTORY_CHANNEL, CREDENTIAL_CHANNELS, type DesktopCredentialApi, type DesktopDirectoryApi, type DesktopEvent, type DesktopTerminalApi, type DesktopWindowApi, type WindowState } from '../shared/desktop-api.ts'
+import { DESKTOP_CHANNELS, WINDOW_CHANNELS, DIRECTORY_CHANNEL, CREDENTIAL_CHANNELS, publicErrorMessage, type DesktopCredentialApi, type DesktopDirectoryApi, type DesktopEvent, type DesktopTerminalApi, type DesktopWindowApi, type WindowState } from '../shared/desktop-api.ts'
 import { MAX_ASSET_DOCUMENT_UNITS } from '../shared/assets.ts'
 import { MAX_TRANSFER_BYTES } from '../shared/connection-transfer.ts'
 import { parseDesktopMessage } from '../shared/terminal-input.ts'
@@ -13,9 +13,7 @@ import { TRANSFER_CHANNELS, type DesktopTransferApi } from '../shared/desktop-ap
 import { SFTP_CHANNELS, remotePath, type DesktopSftpApi, type SftpProgress } from '../shared/sftp.ts'
 
 function publicFailure(error: unknown, fallback: string): never {
-  const message = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : ''
-  // Known validation messages are localized; filesystem / IPC details stay out of the UI.
-  throw new Error(/^[\u4e00-\u9fff]/.test(message) ? message : fallback)
+  throw new Error(publicErrorMessage(error, fallback))
 }
 const sftpApi: DesktopSftpApi = {
   list: (id, path) => remotePath(path) ? ipcRenderer.invoke(SFTP_CHANNELS.list, id, path).catch((error: unknown) => publicFailure(error, '无法读取远端目录。')) : Promise.reject(new Error('远端目录路径无效。')),

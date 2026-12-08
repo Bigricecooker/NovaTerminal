@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, posix } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { Client, SFTPWrapper, FileEntryWithStats } from 'ssh2'
 import { MAX_DIRECTORY_ENTRIES, remoteName, remotePath, type SftpEntry, type SftpEvent, type SftpRequest, type SftpResult } from '../shared/sftp.ts'
+import { publicErrorMessage } from '../shared/desktop-api.ts'
 
 export function createSftpOperations(client: Client, send: (event: SftpEvent) => void) {
   let active: { abort: AbortController; done: Promise<void> } | undefined
@@ -153,7 +154,7 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
       const abort = new AbortController()
       const done = run(request, abort).then((result) => { send({ type: 'sftp-result', requestId: request.requestId, result }) }, (error: unknown) => {
         const reason: unknown = abort.signal.aborted ? abort.signal.reason : error
-        const message = reason instanceof Error && /^(?:[\u4e00-\u9fff]|SFTP )/.test(reason.message) ? reason.message : 'SFTP 操作失败，请检查权限、目标是否已存在及服务端支持。'
+        const message = publicErrorMessage(reason, 'SFTP 操作失败，请检查权限、目标是否已存在及服务端支持。')
         send({ type: 'sftp-result', requestId: request.requestId, error: message.slice(0, 512) })
       }).finally(() => { active = undefined })
       active = { abort, done }

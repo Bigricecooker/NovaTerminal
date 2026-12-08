@@ -51,6 +51,12 @@ export type DesktopDirectoryApi = { pick: () => Promise<string | null> }
 export const CREDENTIAL_CHANNELS = { save: 'credential:save', remove: 'credential:remove', recover: 'credential:recover' } as const
 export type DesktopCredentialApi = { save: (assetId: string, options: SshOptions) => Promise<void>; remove: (assetIds: string[]) => Promise<void>; recover: (document: string) => Promise<void> }
 
+export function publicErrorMessage(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : ''
+  // Known validation messages are localized; filesystem / IPC details stay out of the UI.
+  return /^(?:[\u4e00-\u9fff]|(?:SSH|SFTP|Shell)\s*[\u4e00-\u9fff])/.test(message) ? message : fallback
+}
+
 declare global {
   interface Window { novaSftp?: DesktopSftpApi; novaConnections?: DesktopTransferApi; novaLinks?: DesktopLinkApi; novaExit?: DesktopExitApi; novaClipboard?: DesktopClipboardApi; novaSettings?: DesktopSettingsApi; novaTerminal?: DesktopTerminalApi; novaWindow?: DesktopWindowApi; novaDirectories?: DesktopDirectoryApi; novaCredentials?: DesktopCredentialApi }
 }
