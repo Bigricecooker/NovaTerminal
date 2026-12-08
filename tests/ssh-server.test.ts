@@ -141,7 +141,7 @@ test('SSH first trust precedes authentication; shell supports Unicode, ANSI, res
   assert.equal(files.length, 1)
   const filename = files[0]
   assert.ok(filename)
-  assert.deepEqual(JSON.parse(await readFile(join(server.directory, filename), 'utf8')), { host: '127.0.0.1', port: server.port, fingerprint: request.fingerprint })
+  assert.deepEqual(JSON.parse(await readFile(join(server.directory, filename), 'utf8')), { host: '127.0.0.1', port: server.port, algorithm: 'ssh-ed25519', fingerprint: request.fingerprint })
 })
 
 test('rejecting first host trust sends no authentication and stores nothing', { timeout: 15_000 }, async (t) => {
@@ -375,4 +375,24 @@ test('SSH phase timeouts release stalled connections while fingerprint confirmat
   assert.ok(auth.messages.some((m) => m.type === 'error' && m.message.includes('认证或打开终端超时')))
   await pending.trust()
   await pending.ready()
+})
+
+test('a new host key algorithm on the same port needs its own confirmation', async (t) => {
+  const server = await fixture(t)
+  const first = await server.connect()
+  await first.trust()
+  await first.ready()
+  await first.close()
+  await new Promise<void>((done) => server.remote.close(() => done()))
+  await server.startRemote(utils.generateKeyPairSync('rsa', { bits: 2048 }).private, server.port)
+  const before = server.authentications()
+  const next = await server.connect()
+  await next.trust()
+  assert.equal(server.authentications(), before)
+  await next.ready()
+  await next.close()
+  const returning = await server.connect()
+  await returning.ready()
+  assert.equal((await readdir(server.directory)).length, 2)
+  assert.ok(!returning.messages.some((m) => m.type === 'host-key'))
 })

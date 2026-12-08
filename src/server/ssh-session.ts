@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import ssh2, { type ClientChannel, type ConnectConfig } from 'ssh2'
 import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, SSH_HANDSHAKE_TIMEOUT, SSH_START_TIMEOUT, type ClientMessage, type ServerMessage, type SshOptions } from '../shared/terminal-protocol.ts'
-import type { KnownHosts } from './known-hosts.ts'
+import { hostKeyAlgorithm, type KnownHosts } from './known-hosts.ts'
 import { createSftpOperations } from './sftp.ts'
 import type { SftpEvent, SftpRequest } from '../shared/sftp.ts'
 import { MAX_QUEUED_INPUT_BYTES, type InputMessage } from '../shared/terminal-input.ts'
@@ -26,7 +26,7 @@ export function createSshSession(
   let paused = false
   let lastAck = Date.now()
   let exitCode = 0
-  let verification: { fingerprint: string; done: () => void } | undefined
+  let verification: { algorithm: string; fingerprint: string; done: () => void } | undefined
   const stdoutDecoder = new StringDecoder('utf8')
   const stderrDecoder = new StringDecoder('utf8')
 
@@ -75,15 +75,17 @@ export function createSshSession(
         if (!channel) phaseTimer = setTimeout(() => fail('SSH 认证或打开终端超时，请检查服务器状态。'), SSH_HANDSHAKE_TIMEOUT)
         callback(true)
       }
+      const algorithm = hostKeyAlgorithm(key)
+      if (!algorithm) { fail('服务器主机密钥格式无效，连接已阻止。'); return }
       const fingerprint = `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`
-      void knownHosts.lookup(host, port).then((previous) => {
+      void knownHosts.lookup(host, port, algorithm).then((previous) => {
         if (finished) return
         if (previous === fingerprint) { trusted(); return }
         if (previous !== null) {
           fail(`SSH 主机指纹已变化，连接已阻止。已记录：${previous}；当前：${fingerprint}。请联系服务器管理员核实。`)
           return
         }
-        verification = { fingerprint, done: trusted }
+        verification = { algorithm, fingerprint, done: trusted }
         send({ type: 'host-key', host, port, fingerprint })
       }).catch(() => fail('无法读取 SSH 主机指纹记录，连接已阻止。'))
     },
@@ -177,7 +179,7 @@ export function createSshSession(
         if (!request || request.fingerprint !== message.fingerprint) { fail('SSH 主机指纹确认无效。'); return }
         verification = undefined
         if (!message.accept) { fail('已拒绝 SSH 主机指纹，连接已取消。'); return }
-        void knownHosts.trust(host, port, request.fingerprint).then(() => {
+        void knownHosts.trust(host, port, request.fingerprint, request.algorithm).then(() => {
           if (!finished) request.done()
         }).catch(() => fail('无法安全保存主机指纹，连接已阻止。'))
         return
