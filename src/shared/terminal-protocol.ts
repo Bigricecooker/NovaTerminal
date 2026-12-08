@@ -4,6 +4,7 @@ export const MAX_INPUT = 16_384
 export const MAX_BUFFER = 1_048_576
 export const HIGH_WATER = 131_072
 export const LOW_WATER = 32_768
+export const SSH_HANDSHAKE_TIMEOUT = 20_000
 export const SSH_START_TIMEOUT = 120_000
 
 export type SshOptions = {

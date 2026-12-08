@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import ssh2, { type ClientChannel, type ConnectConfig } from 'ssh2'
-import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, SSH_START_TIMEOUT, type ClientMessage, type ServerMessage, type SshOptions } from '../shared/terminal-protocol.ts'
+import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, SSH_HANDSHAKE_TIMEOUT, SSH_START_TIMEOUT, type ClientMessage, type ServerMessage, type SshOptions } from '../shared/terminal-protocol.ts'
 import type { KnownHosts } from './known-hosts.ts'
 import { createSftpOperations } from './sftp.ts'
 import type { SftpEvent, SftpRequest } from '../shared/sftp.ts'
@@ -26,15 +26,17 @@ export function createSshSession(
   let paused = false
   let lastAck = Date.now()
   let exitCode = 0
-  let verification: { fingerprint: string; done: (trusted: boolean) => void } | undefined
+  let verification: { fingerprint: string; done: () => void } | undefined
   const stdoutDecoder = new StringDecoder('utf8')
   const stderrDecoder = new StringDecoder('utf8')
 
+  let phaseTimer: ReturnType<typeof setTimeout> | undefined
   let closing: Promise<void> | undefined
   const close = (): Promise<void> => {
     if (closing) return closing
     finished = true
     keyboardPassword = undefined
+    clearTimeout(phaseTimer)
     clearInterval(watchdog)
     verification = undefined
     closing = files.close().finally(() => { channel?.destroy(); client.destroy() })
@@ -68,15 +70,20 @@ export function createSshSession(
     host, port, username,
     readyTimeout: SSH_START_TIMEOUT, keepaliveInterval: 15_000, keepaliveCountMax: 3,
     hostVerifier: (key: Buffer, callback: (trusted: boolean) => void) => {
+      clearTimeout(phaseTimer)
+      const trusted = () => {
+        if (!channel) phaseTimer = setTimeout(() => fail('SSH 认证或打开终端超时，请检查服务器状态。'), SSH_HANDSHAKE_TIMEOUT)
+        callback(true)
+      }
       const fingerprint = `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`
       void knownHosts.lookup(host, port).then((previous) => {
         if (finished) return
-        if (previous === fingerprint) { callback(true); return }
+        if (previous === fingerprint) { trusted(); return }
         if (previous !== null) {
           fail(`SSH 主机指纹已变化，连接已阻止。已记录：${previous}；当前：${fingerprint}。请联系服务器管理员核实。`)
           return
         }
-        verification = { fingerprint, done: callback }
+        verification = { fingerprint, done: trusted }
         send({ type: 'host-key', host, port, fingerprint })
       }).catch(() => fail('无法读取 SSH 主机指纹记录，连接已阻止。'))
     },
@@ -125,6 +132,7 @@ export function createSshSession(
     client.shell({ term: 'xterm-256color', cols, rows }, (error, stream) => {
       if (finished) { stream?.destroy(); return }
       if (error) { fail('服务器无法打开交互式 SSH 终端。'); return }
+      clearTimeout(phaseTimer)
       channel = stream
       send({ type: 'ready', shell: `${username}@${host}:${port}` })
       stream.on('data', (data: Buffer) => output(stdoutDecoder.write(data)))
@@ -145,6 +153,7 @@ export function createSshSession(
   // Start on the next microtask so the owner has installed its cleanup handle.
   queueMicrotask(() => {
     if (finished) return
+    phaseTimer = setTimeout(() => fail('SSH 连接超时，请检查主机、端口和网络。'), SSH_HANDSHAKE_TIMEOUT)
     try { client.connect(config) }
     catch { fail('无法启动 SSH 连接，请检查私钥格式及连接参数。') }
   })
@@ -169,7 +178,7 @@ export function createSshSession(
         verification = undefined
         if (!message.accept) { fail('已拒绝 SSH 主机指纹，连接已取消。'); return }
         void knownHosts.trust(host, port, request.fingerprint).then(() => {
-          if (!finished) request.done(true)
+          if (!finished) request.done()
         }).catch(() => fail('无法安全保存主机指纹，连接已阻止。'))
         return
       }

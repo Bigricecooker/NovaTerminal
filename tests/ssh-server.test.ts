@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import ssh2, { type Server as SshServer, type Connection, type AuthContext, type ServerChannel } from 'ssh2'
 import { sessionHarness } from './helpers/session-client.ts'
-import { HIGH_WATER, type SshOptions } from '../src/shared/terminal-protocol.ts'
+import { HIGH_WATER, SSH_HANDSHAKE_TIMEOUT, type SshOptions } from '../src/shared/terminal-protocol.ts'
 import { terminalInputChunks } from '../src/shared/terminal-input.ts'
 
 // Keys and credentials belong only to this temporary protocol fixture.
@@ -353,3 +354,25 @@ for (const scenario of ['password', 'otp', 'echo', 'multiple', 'repeated', 'part
     assert.deepEqual(answers, ['password', 'repeated'].includes(scenario) ? ['test-password'] : [])
   })
 }
+
+test('SSH phase timeouts release stalled connections while fingerprint confirmation stays open', { timeout: 35_000 }, async (t) => {
+  const server = await fixture(t)
+  const stalledAuth = await fixture(t, () => {})
+  const silent = createServer((socket) => socket.resume())
+  silent.listen(0, '127.0.0.1')
+  await once(silent, 'listening')
+  t.after(() => new Promise<void>((done) => silent.close(() => done())))
+  const address = silent.address()
+  assert.ok(address && typeof address !== 'string')
+  const handshake = await server.connect(undefined, address.port)
+  const pending = await server.connect()
+  const auth = await stalledAuth.connect()
+  await auth.trust()
+  await wait(() => stalledAuth.authentications() > 0 && pending.messages.some((m) => m.type === 'host-key'))
+  await delay(SSH_HANDSHAKE_TIMEOUT + 250)
+  await wait(() => !handshake.isOpen() && !auth.isOpen() && stalledAuth.connections() === 0)
+  assert.ok(handshake.messages.some((m) => m.type === 'error' && m.message.includes('SSH 连接超时')))
+  assert.ok(auth.messages.some((m) => m.type === 'error' && m.message.includes('认证或打开终端超时')))
+  await pending.trust()
+  await pending.ready()
+})
