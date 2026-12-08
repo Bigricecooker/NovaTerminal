@@ -1,7 +1,6 @@
 NovaTerminal third-party notices
 
 Scope: direct runtime dependencies, Electron runtime, generated UI source, fonts, and CSS build inputs.
-The ws dependency is now used only by development and package verification tools; its upstream notice is retained.
 This is not an inventory of every transitive or development dependency. Review the full bundled dependency graph before distributing build artifacts.
 Installed versions are locked in package-lock.json. Preserve upstream notices when updating dependencies.
 Electron 44.12.0 follows licenses/electron-LICENSE.txt. Desktop packages retain the runtime's LICENSE and LICENSES.chromium.html notices alongside application notices.
@@ -545,10 +544,6 @@ Full copyright and license: licenses/xterm-addon-fit-LICENSE.txt
 node-pty@1.1.0 — MIT
 Upstream: https://github.com/microsoft/node-pty
 Full copyright and license (including bundled native components): licenses/node-pty-LICENSE.txt
-
-ws@8.22.0 — MIT
-Upstream: https://github.com/websockets/ws
-Full copyright and license: licenses/ws-LICENSE.txt
 
 node-pty and ssh2 run in each session's Electron utility process, outside the renderer.
 

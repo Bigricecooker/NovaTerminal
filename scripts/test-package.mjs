@@ -5,7 +5,6 @@ import { join, resolve, dirname, basename } from 'node:path'
 import { createServer } from 'node:net'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
-import WebSocket from 'ws'
 
 if (process.platform !== 'win32') throw new Error('This standalone package check currently targets Windows')
 const temporary = await mkdtemp(join(tmpdir(), 'novaterminal-package-test-'))
@@ -53,18 +52,21 @@ async function run(phase) {
       if (!target) await delay(50)
     }
     socket = new WebSocket(target.webSocketDebuggerUrl)
-    await once(socket, 'open')
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve, { once: true })
+      socket.addEventListener('error', () => reject(new Error('Debug connection failed')), { once: true })
+    })
     let sequence = 0
     const requests = new Map()
-    socket.on('message', (data) => {
-      const message = JSON.parse(data.toString())
+    socket.addEventListener('message', (event) => {
+      const message = JSON.parse(String(event.data))
       const pending = requests.get(message.id)
       if (!pending) return
       requests.delete(message.id)
       if (message.error) pending.reject(new Error(message.error.message))
       else pending.resolve(message.result)
     })
-    socket.once('close', () => { for (const pending of requests.values()) pending.reject(new Error('Debug connection closed')); requests.clear() })
+    socket.addEventListener('close', () => { for (const pending of requests.values()) pending.reject(new Error('Debug connection closed')); requests.clear() }, { once: true })
     const call = (method, params) => new Promise((resolve, reject) => {
       const id = ++sequence
       requests.set(id, { resolve, reject })
@@ -138,7 +140,7 @@ async function run(phase) {
     console.log('Packaged executable passed: no system Node.js, local assets, preload, PTY, input, theme, quit cancellation / retry and graceful shell cleanup.')
   } finally {
     clearTimeout(timeout)
-    socket?.terminate()
+    socket?.close()
     if (child.exitCode === null) { child.kill(); await exited }
   }
 }
