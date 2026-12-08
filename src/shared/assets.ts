@@ -119,7 +119,11 @@ export function viewAfterAppend(view: AssetView, draft: AssetDraft, id: string):
 export function assetTree(assets: Asset[], query: string): AssetNode[] {
   const term = query.trim().toLocaleLowerCase()
   const children = new Map<string | null, Asset[]>()
-  for (const asset of assets) children.set(asset.parentId, [...(children.get(asset.parentId) ?? []), asset])
+  for (const asset of assets) {
+    const list = children.get(asset.parentId)
+    if (list) list.push(asset)
+    else children.set(asset.parentId, [asset])
+  }
   const visit = (parentId: string | null, includeAll: boolean): AssetNode[] => {
     const result: AssetNode[] = []
     // Stable ordering: folders first, then connections, preserving creation order within each.
@@ -149,11 +153,6 @@ export function groupOptions(assets: Asset[]): { id: string; label: string; dept
   return result
 }
 
-export function loadAssets(storage: Pick<Storage, 'getItem'>): { assets: Asset[]; error: string } {
-  const { assets, error } = loadAssetWorkspace(storage)
-  return { assets, error }
-}
-
 export function loadAssetWorkspace(storage: Pick<Storage, 'getItem'>): { assets: Asset[]; view: AssetView; error: string } {
   try {
     const raw = storage.getItem(ASSET_STORAGE_KEY)
@@ -166,10 +165,6 @@ export function loadAssetWorkspace(storage: Pick<Storage, 'getItem'>): { assets:
   } catch {
     return { assets: [], view: normalizeAssetView([], null), error: '无法读取本机资产配置。为避免覆盖已有数据，已暂停修改；请检查本机存储权限或资产数据。' }
   }
-}
-
-export function saveAssets(storage: Pick<Storage, 'setItem'>, assets: Asset[]): void {
-  saveAssetWorkspace(storage, assets, initialAssetView)
 }
 
 export function saveAssetWorkspace(storage: Pick<Storage, 'setItem'>, assets: Asset[], view: AssetView): void {

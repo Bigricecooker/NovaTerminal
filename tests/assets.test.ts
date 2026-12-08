@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ASSET_STORAGE_KEY, MAX_ASSETS, MAX_GROUP_DEPTH, appendAsset, assetSubtreeIds, assetTree, deleteAsset, editConnection, groupOptions, initialAssetView, loadAssets, loadAssetWorkspace, moveAsset, normalizeAssetView, parseAssetDocument, renameAsset, saveAssets, saveAssetWorkspace, viewAfterAppend, type Asset } from '../src/renderer/src/lib/assets.ts'
+import { ASSET_STORAGE_KEY, MAX_ASSETS, MAX_GROUP_DEPTH, appendAsset, assetSubtreeIds, assetTree, deleteAsset, editConnection, groupOptions, initialAssetView, loadAssetWorkspace, moveAsset, normalizeAssetView, parseAssetDocument, renameAsset, saveAssetWorkspace, viewAfterAppend, type Asset } from '../src/renderer/src/lib/assets.ts'
 
 const assets: Asset[] = [
   { kind: 'group', id: 'prod', name: '生产环境', parentId: null },
@@ -20,8 +20,8 @@ test('editing connections preserves identity and order while validating config a
   assert.deepEqual(edited[2], { ...draft, id: 'api', host: 'new.example.test' })
   assert.equal(assets[2]?.name, 'API')
   let raw = ''
-  saveAssets({ setItem: (_key, value) => { raw = value } }, edited)
-  assert.deepEqual(loadAssets({ getItem: () => raw }).assets, edited)
+  saveAssetWorkspace({ setItem: (_key, value) => { raw = value } }, edited, initialAssetView)
+  assert.deepEqual(loadAssetWorkspace({ getItem: () => raw }).assets, edited)
   for (const invalid of [{ name: ' ' }, { port: 0 }, { parentId: 'missing' }, { credentialId: '../escape' }, { credentialId: 'db' }]) {
     assert.equal(editConnection(assets, 'api', { ...draft, ...invalid }), null)
   }
@@ -78,7 +78,7 @@ test('local connections share grouping, search and persistence without storing u
   }
   const large: Asset[] = Array.from({ length: 150 }, (_, i) => ({ ...local, id: `local${i}`, directory: `/${'x'.repeat(4000)}` }))
   const before = raw
-  assert.throws(() => saveAssets({ setItem: (_key, value) => { raw = value } }, large), /too large/)
+  assert.throws(() => saveAssetWorkspace({ setItem: (_key, value) => { raw = value } }, large, initialAssetView), /too large/)
   assert.equal(raw, before, 'An oversized document must not replace readable saved assets')
 })
 
@@ -143,23 +143,23 @@ test('matching groups include descendants; empty groups and unfiltered folder or
 test('storage round-trip persists only validated public configuration and reports corrupt or inaccessible storage', () => {
   const values = new Map<string, string>()
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) } }
-  assert.deepEqual(loadAssets(storage), { assets: [], error: '' })
-  saveAssets(storage, assets)
-  assert.deepEqual(loadAssets(storage), { assets, error: '' })
+  assert.deepEqual(loadAssetWorkspace(storage), { assets: [], view: initialAssetView, error: '' })
+  saveAssetWorkspace(storage, assets, initialAssetView)
+  assert.deepEqual(loadAssetWorkspace(storage), { assets, view: initialAssetView, error: '' })
   const withSecrets = [{ ...assets[2], parentId: null, password: 'do-not-persist', privateKey: 'do-not-persist' }]
   const safe = parseAssetDocument(document(withSecrets))
   assert.ok(safe)
-  saveAssets(storage, safe)
+  saveAssetWorkspace(storage, safe, initialAssetView)
   assert.ok(!values.get(ASSET_STORAGE_KEY)?.includes('do-not-persist'))
   for (const raw of ['invalid json', '{"version":9,"assets":[]}', 'x'.repeat(524_289)]) {
     values.set(ASSET_STORAGE_KEY, raw)
-    const result = loadAssets(storage)
+    const result = loadAssetWorkspace(storage)
     assert.deepEqual(result.assets, [])
     assert.ok(result.error)
     assert.equal(values.get(ASSET_STORAGE_KEY), raw)
   }
-  assert.ok(loadAssets({ getItem: () => { throw new Error('Denied') } }).error)
-  assert.throws(() => saveAssets({ setItem: () => { throw new Error('Quota') } }, assets), /Quota/)
+  assert.ok(loadAssetWorkspace({ getItem: () => { throw new Error('Denied') } }).error)
+  assert.throws(() => saveAssetWorkspace({ setItem: () => { throw new Error('Quota') } }, assets, initialAssetView), /Quota/)
 })
 
 test('renaming preserves identity, endpoint, hierarchy and creation order with validated names', () => {
