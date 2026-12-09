@@ -7,11 +7,11 @@ import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { groupOptions, type Asset, type ConnectionAsset, type ConnectionDraft } from '@/lib/assets'
 import { sshOptionsFromForm } from '@/lib/ssh-form'
-import { parseLocalDirectory, parseSshEndpoint, type SshOptions } from '@shared/terminal-protocol'
+import { parseLocalDirectory, parseSshEndpoint, type SshCredentialInput } from '@shared/terminal-protocol'
 
 export function AssetEditDialog({ asset, assets, onSave, onClose }: {
   asset: ConnectionAsset; assets: Asset[]
-  onSave: (draft: ConnectionDraft, options?: SshOptions) => Promise<string | null>
+  onSave: (draft: ConnectionDraft, options?: SshCredentialInput) => Promise<string | null>
   onClose: () => void
 }) {
   const id = useId()
@@ -26,7 +26,7 @@ export function AssetEditDialog({ asset, assets, onSave, onClose }: {
     const text = (name: string) => { const value = data.get(name); return typeof value === 'string' ? value.trim() : '' }
     const base = { name: text('name'), parentId: text('parentId') || null }
     let draft: ConnectionDraft
-    let options: SshOptions | undefined
+    let options: SshCredentialInput | undefined
     if (asset.kind === 'local') {
       const directory = parseLocalDirectory(data.get('directory'))
       if (!directory) { setError('请输入有效的绝对目录路径。'); return }
@@ -35,6 +35,7 @@ export function AssetEditDialog({ asset, assets, onSave, onClose }: {
       const endpoint = parseSshEndpoint({ host: text('host'), port: Number(text('port')), username: text('username') })
       if (!endpoint) { setError('请检查主机、端口和用户名。'); return }
       if (text('authMethod') !== 'keep') {
+        if (text('authMethod') === 'privateKeyFile' && !text('privateKeyToken')) { setError('请先选择本机私钥文件。'); return }
         options = sshOptionsFromForm(data) ?? undefined
         if (!options) { setError('请检查密码或私钥认证信息。'); return }
       } else if (asset.needsAuthentication || endpoint.host !== asset.host || endpoint.port !== asset.port || endpoint.username !== asset.username) {

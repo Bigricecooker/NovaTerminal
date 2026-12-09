@@ -13,6 +13,9 @@ export type SshOptions = {
 }
 
 export type SshEndpoint = Pick<SshOptions, 'host' | 'port' | 'username'>
+export type SshCredentialInput = SshEndpoint & {
+  auth: SshOptions['auth'] | { method: 'privateKeyFile'; token: string; passphrase: string }
+}
 export type SavedSshConnection = SshEndpoint & { assetId: string }
 
 export function credentialId(value: unknown): value is string {
@@ -71,6 +74,16 @@ export function parseSshOptions(value: unknown): SshOptions | null {
     return { ...base, auth: { method: 'privateKey', privateKey: value.auth.privateKey, passphrase: value.auth.passphrase } }
   }
   return null
+}
+
+export function parseSshCredentialInput(value: unknown): SshCredentialInput | null {
+  if (!isRecord(value) || !isRecord(value.auth) || 'keyPath' in value || 'keyPath' in value.auth) return null
+  const { method, token, passphrase } = value.auth
+  if (method !== 'privateKeyFile') return parseSshOptions(value)
+  const endpoint = parseSshEndpoint(value)
+  if (!endpoint || typeof token !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(token)
+    || typeof passphrase !== 'string' || passphrase.length > 4096) return null
+  return { ...endpoint, auth: { method, token, passphrase } }
 }
 
 function fingerprint(value: unknown): value is string {

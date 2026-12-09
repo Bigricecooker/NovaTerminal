@@ -11,7 +11,8 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/u
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { Separator } from '@/components/ui/separator'
 import { MAX_ASSETS, MAX_GROUP_DEPTH, appendAsset, assetTree, editConnection, groupOptions, initialAssetView, loadAssetWorkspace, moveAsset, normalizeAssetView, saveAssetWorkspace, viewAfterAppend, type Asset, type AssetConnection, type AssetDraft, type AssetNode, type AssetView, type ConnectionAsset, type ConnectionDraft } from '@/lib/assets'
-import { parseLocalDirectory, type SshOptions } from '@shared/terminal-protocol'
+import { publicErrorMessage } from '@shared/desktop-api'
+import { parseLocalDirectory, type SshCredentialInput } from '@shared/terminal-protocol'
 import { mergeConnections, type ImportPreview } from '@shared/connection-transfer'
 import { hasPlatformDirectoryRoot, type Platform } from '@shared/settings'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
@@ -93,7 +94,7 @@ export function AssetSidebar({ atLimit, platform, onConnect, onOpenLocal, onAsse
     const failure = persist(assets, next)
     if (failure) setError(failure)
   }
-  const save = async (draft: AssetDraft, ssh?: { options: SshOptions; connect: boolean }, newId = crypto.randomUUID()): Promise<string | null> => {
+  const save = async (draft: AssetDraft, ssh?: { options: SshCredentialInput; connect: boolean }, newId = crypto.randomUUID()): Promise<string | null> => {
     const next = appendAsset(assets, draft, newId)
     if (!next) return `无法保存，请检查所属分组和配置；资产最多 ${MAX_ASSETS} 项。`
     if (draft.kind === 'connection') {
@@ -102,7 +103,7 @@ export function AssetSidebar({ atLimit, platform, onConnect, onOpenLocal, onAsse
       if (recoveryFailure || !recovery.current) return recoveryFailure ?? '认证存储恢复尚未完成，请刷新后重试。'
       if (!ssh || !window.novaCredentials) return '无法保存 SSH 认证信息，请通过桌面应用重新添加连接。'
       try { await window.novaCredentials.save(newId, ssh.options) }
-      catch { return '无法安全保存 SSH 认证信息，请检查系统密钥库是否可用及本机存储权限。' }
+      catch (error) { return publicErrorMessage(error, '无法安全保存 SSH 认证信息，请检查系统密钥库是否可用及本机存储权限。') }
     }
     const failure = persist(next, viewAfterAppend(view, draft, newId))
     if (failure) {
@@ -117,7 +118,7 @@ export function AssetSidebar({ atLimit, platform, onConnect, onOpenLocal, onAsse
     if (draft.kind === 'connection' && ssh?.connect) onConnect({ ...draft, id: newId })
     return null
   }
-  const edit = async (draft: ConnectionDraft, options?: SshOptions): Promise<string | null> => {
+  const edit = async (draft: ConnectionDraft, options?: SshCredentialInput): Promise<string | null> => {
     if (!editing) return '连接已不存在，请重新打开编辑。'
     const previous = editing.kind === 'connection' ? editing.credentialId ?? editing.id : null
     const reference = options ? crypto.randomUUID() : previous
@@ -130,7 +131,7 @@ export function AssetSidebar({ atLimit, platform, onConnect, onOpenLocal, onAsse
       if (recoveryFailure || !recovery.current) return recoveryFailure ?? '认证存储恢复尚未完成，请刷新后重试。'
       if (!window.novaCredentials) return '无法保存 SSH 认证信息，请通过桌面应用编辑连接。'
       try { await window.novaCredentials.save(reference, options) }
-      catch { return '无法安全保存 SSH 认证信息，请检查系统密钥库是否可用及本机存储权限。' }
+      catch (error) { return publicErrorMessage(error, '无法安全保存 SSH 认证信息，请检查系统密钥库是否可用及本机存储权限。') }
     }
     const failure = persist(next, view)
     if (failure) {

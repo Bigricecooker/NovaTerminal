@@ -163,7 +163,7 @@ app.on('browser-window-created', (_event, window) => {
       safeStorage.isEncryptionAvailable = () => false
       try {
         await evaluate('document.querySelector(\'[role="dialog"] form\').requestSubmit(document.querySelector(\'[role="dialog"] button[value="save"]\'))')
-        await wait('document.querySelector(\'[role="dialog"]\').textContent.includes("无法安全保存")')
+        await wait('document.querySelector(\'[role="dialog"]\').textContent.includes("系统安全存储不可用")')
         assert.equal(await evaluate('localStorage.getItem("novaterminal.assets.v1")'), null)
         assert.equal(await fs.stat(vaultDirectory).then(() => true, () => false), false)
       } finally { safeStorage.isEncryptionAvailable = originalEncryptionAvailable }
@@ -186,6 +186,9 @@ app.on('browser-window-created', (_event, window) => {
       assert.equal(await evaluate('document.querySelector(\'[role="dialog"]\').getAttribute("data-state")'), 'open')
       await fs.writeFile(path.join(__dirname, '../test-results/add-connection.png'), (await window.webContents.capturePage()).toPNG())
       const hostKey = ssh2.utils.generateKeyPairSync('ed25519')
+      const filePassphrase = 'smoke-file-passphrase'
+      const fileKey = ssh2.utils.generateKeyPairSync('ed25519', { passphrase: filePassphrase, cipher: 'aes256-cbc', rounds: 4 })
+      const publicKey = ssh2.utils.parseKey(fileKey.public)
       const sshInputBytes = []
       let sshStream
       sshServer = new ssh2.Server({ hostKeys: [hostKey.private] }, (connection) => {
@@ -193,6 +196,8 @@ app.on('browser-window-created', (_event, window) => {
         connection.on('error', () => {})
         connection.on('authentication', (auth) => {
           if (auth.method === 'password' && ['test-user', 'edited-user'].includes(auth.username) && auth.password === 'test-only') auth.accept()
+          else if (auth.method === 'publickey' && auth.username === 'file-user' && auth.key.data.equals(publicKey.getPublicSSH())
+            && (!auth.signature || auth.blob && publicKey.verify(auth.blob, auth.signature, auth.hashAlgo) === true)) auth.accept()
           else auth.reject()
         })
         connection.on('ready', () => connection.on('session', (accept) => {
@@ -391,7 +396,7 @@ app.on('browser-window-created', (_event, window) => {
         safeStorage.isEncryptionAvailable = () => false
         try {
           await evaluate('document.querySelector(\'[role="dialog"] form\').requestSubmit()')
-          await wait('document.querySelector(\'[role="dialog"]\').textContent.includes("无法安全保存")')
+          await wait('document.querySelector(\'[role="dialog"]\').textContent.includes("系统安全存储不可用")')
           assert.equal(await evaluate('localStorage.getItem("novaterminal.assets.v1") === window.__editBefore'), true)
           assert.deepEqual((await fs.readdir(vaultDirectory)).sort(), beforeRevisionFiles)
         } finally { safeStorage.isEncryptionAvailable = originalEncryptionAvailable }
@@ -427,6 +432,59 @@ app.on('browser-window-created', (_event, window) => {
         await wait('!document.querySelector(\'[role="alertdialog"]\')')
         assert.equal(await fs.stat(path.join(vaultDirectory, `asset-${editedSsh.credentialId}.bin`)).then(() => true, () => false), false)
         assert.equal(await evaluate('document.querySelectorAll("[data-session-tab]").length'), 1, 'Deleting an asset must preserve its live session')
+
+        const keyPath = path.join(app.getPath('userData'), 'smoke-ed25519')
+        await fs.writeFile(keyPath, fileKey.private, { mode: 0o600 })
+        await fs.writeFile(keyPath + '.pub', fileKey.public)
+        await evaluate(`document.querySelector('button[aria-label="添加连接"]').click()`)
+        await wait(`!!document.querySelector('select[name="authMethod"]')`)
+        await evaluate(`const select = document.querySelector('select[name="authMethod"]'); select.value = 'privateKeyFile'; select.dispatchEvent(new Event('change', {bubbles:true}))`)
+        const pickButton = `Array.from(document.querySelectorAll('[role="dialog"] button')).find(b => b.textContent === '选择私钥文件')`
+        const pickFile = async (selected) => {
+          dialog.showOpenDialog = async (_owner, options) => {
+            assert.deepEqual(options.properties, ['openFile', 'showHiddenFiles'])
+            return { canceled: !selected, filePaths: selected ? [selected] : [] }
+          }
+          await evaluate(pickButton + '.click()')
+          await wait('!(' + pickButton + ').disabled')
+        }
+        await pickFile(null)
+        assert.ok(await evaluate(`document.body.innerText.includes('尚未选择私钥文件') && !document.querySelector('[role="dialog"] [role="alert"]')`))
+        await pickFile(keyPath + '.pub')
+        await wait(`document.body.innerText.includes('所选文件似乎是公钥')`)
+        await pickFile(keyPath)
+        await pickFile(null)
+        const formText = await evaluate(`document.querySelector('[role="dialog"]').innerText`)
+        assert.ok(formText.includes('已选择：' + path.basename(keyPath)) && !formText.includes(keyPath))
+        const forged = { host: '127.0.0.1', port, username: 'file-user', auth: { method: 'privateKeyFile', passphrase: '', token: '00000000-0000-4000-8000-000000000000' } }
+        assert.match(await evaluate(`window.novaCredentials.save('forged', ${JSON.stringify(forged)}).then(() => '', error => error.message)`), /已失效/)
+        await evaluate(`(() => {
+          const form = document.querySelector('[role="dialog"] form')
+          form.elements.name.value = '文件认证'; form.elements.host.value = '127.0.0.1'
+          form.elements.port.value = '${port}'; form.elements.username.value = 'file-user'
+          form.elements.passphrase.value = ${JSON.stringify(filePassphrase)}
+          window.__submitFile = () => form.requestSubmit(form.querySelector('button[value="connect"]'))
+          window.__restoreStorage = Storage.prototype.setItem
+          Storage.prototype.setItem = () => { throw new Error('test quota') }
+          window.__submitFile()
+        })()`)
+        await wait(`document.querySelector('[role="dialog"]').innerText.includes('保存失败')`)
+        await evaluate('Storage.prototype.setItem = window.__restoreStorage; window.__submitFile()')
+        await wait(`!document.querySelector('[role="dialog"]') && window.__editedEvents.filter(e => e.message?.type === 'ready').length === 2`)
+        const fileAsset = await evaluate(`JSON.parse(localStorage.getItem('novaterminal.assets.v1')).assets.find(a => a.name === '文件认证')`)
+        const encrypted = await fs.readFile(path.join(vaultDirectory, `asset-${fileAsset.id}.bin`))
+        const storage = await evaluate('JSON.stringify(localStorage)')
+        for (const secret of [fileKey.private.trim(), filePassphrase, keyPath]) {
+          assert.ok(!encrypted.includes(secret) && !storage.includes(secret))
+        }
+        await fs.unlink(keyPath)
+        sshStream.exit(0)
+        sshStream.end()
+        const reconnect = `Array.from(document.querySelectorAll('[role="tabpanel"][data-state="active"] button')).find(b => b.textContent === '重新连接')`
+        await wait('Boolean(' + reconnect + ')')
+        await evaluate(reconnect + '.click()')
+        await wait(`document.body.innerText.includes('无法读取所选私钥文件')`)
+        assert.ok(!(await evaluate('document.body.innerText')).includes(keyPath))
       } finally { dialog.showOpenDialog = originalDialog }
       const longPath = '/' + Array(20).fill('文'.repeat(75)).join('/')
       const connections = Array.from({ length: 240 }, (_, i) => ({ kind: 'local', id: `directory-${i}`, name: `目录 ${i}`, parentId: null, directory: longPath }))

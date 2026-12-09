@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { MAX_BUFFER, MAX_SESSIONS, SSH_START_TIMEOUT, validateServerMessage, type SavedSshConnection, type SshOptions } from '../shared/terminal-protocol.ts'
-import type { DesktopEvent } from '../shared/desktop-api.ts'
+import { publicErrorMessage, type DesktopEvent } from '../shared/desktop-api.ts'
 import { desktopMessage, sessionId } from './security.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/settings.ts'
 import type { InputMessage } from '../shared/terminal-input.ts'
@@ -146,8 +146,8 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
           try {
             if (!resolveSsh) throw new Error('No credential resolver')
             message = { type: 'start', cols: message.cols, rows: message.rows, ssh: resolveSsh(message.savedSsh) }
-          } catch {
-            fail(id, '无法读取此连接的系统安全存储认证信息；请确认密钥库已解锁。旧连接或凭据失效时，请编辑连接并重新填写认证信息。')
+          } catch (error) {
+            fail(id, publicErrorMessage(error, '无法读取此连接的系统安全存储认证信息；请确认密钥库已解锁。旧连接或凭据失效时，请编辑连接并重新填写认证信息。'))
             return false
           }
         }

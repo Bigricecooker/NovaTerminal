@@ -1,4 +1,4 @@
-import type { ServerMessage, SshOptions } from './terminal-protocol.ts'
+import type { ServerMessage, SshCredentialInput } from './terminal-protocol.ts'
 import type { DesktopMessage } from './terminal-input.ts'
 import type { Settings, SettingsSnapshot } from './settings.ts'
 import type { DesktopSftpApi } from './sftp.ts'
@@ -48,8 +48,9 @@ export const WINDOW_CHANNELS = { action: 'window:action', state: 'window:state',
 
 export const DIRECTORY_CHANNEL = 'directory:pick'
 export type DesktopDirectoryApi = { pick: () => Promise<string | null> }
-export const CREDENTIAL_CHANNELS = { save: 'credential:save', remove: 'credential:remove', recover: 'credential:recover' } as const
-export type DesktopCredentialApi = { save: (assetId: string, options: SshOptions) => Promise<void>; remove: (assetIds: string[]) => Promise<void>; recover: (document: string) => Promise<void> }
+export const CREDENTIAL_CHANNELS = { pickPrivateKey: 'credential:pick-private-key', save: 'credential:save', remove: 'credential:remove', recover: 'credential:recover' } as const
+export type PrivateKeySelection = { token: string; name: string }
+export type DesktopCredentialApi = { pickPrivateKey: () => Promise<PrivateKeySelection | null>; save: (assetId: string, options: SshCredentialInput) => Promise<void>; remove: (assetIds: string[]) => Promise<void>; recover: (document: string) => Promise<void> }
 
 export function publicErrorMessage(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : ''

@@ -1,10 +1,13 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, net, protocol, safeStorage, shell, utilityProcess } from 'electron'
 import { join, basename, posix } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { open as openFile } from 'node:fs/promises'
 import { DESKTOP_CHANNELS, WINDOW_CHANNELS, DIRECTORY_CHANNEL, CREDENTIAL_CHANNELS, SETTINGS_CHANNELS, CLIPBOARD_CHANNELS, LINK_CHANNEL, EXIT_CHANNELS, TRANSFER_CHANNELS } from '../shared/desktop-api.ts'
-import { createCredentialStore } from './credential-store.ts'
-import { parseLocalDirectory } from '../shared/terminal-protocol.ts'
+import { createCredentialStore, readPrivateKeyFile } from './credential-store.ts'
+import { credentialId, parseLocalDirectory, parseSshCredentialInput } from '../shared/terminal-protocol.ts'
 import { APP_URL, DEV_URL, assetPath, trustedFrame, windowAction } from './security.ts'
 import { createDesktopSessions } from './sessions.ts'
 import { atomicWrite, createSettingsStore } from './settings-store.ts'
@@ -23,6 +26,9 @@ const dev = !app.isPackaged && process.env.NOVA_DEV_SERVER === DEV_URL
 const rendererUrl = dev ? DEV_URL : APP_URL
 let window: BrowserWindow | null = null
 let quitting = false
+let pickingPrivateKey = false
+const privateKeyTokens = new Map<string, { path: string; owner: number; savedId?: string }>()
+let pickerGeneration = 0
 let pickingDirectory = false
 let transferring = false
 let credentialsRecovered = false
@@ -92,14 +98,19 @@ async function createWindow() {
   current.webContents.on('will-navigate', (event) => { if (event.url !== rendererUrl) event.preventDefault() })
   current.webContents.on('will-attach-webview', (event) => event.preventDefault())
   current.webContents.on('render-process-gone', () => { sessions.closeOwner(current.webContents.id); exit.unavailable() })
-  current.webContents.on('did-start-loading', () => { credentialsRecovered = false; sessions.closeOwner(current.webContents.id) })
+  current.webContents.on('did-start-loading', () => {
+    pickerGeneration++
+    privateKeyTokens.clear()
+    credentialsRecovered = false
+    sessions.closeOwner(current.webContents.id)
+  })
   current.on('close', (event) => {
     if (quitting) return
     event.preventDefault()
     requestExit()
   })
   current.on('query-session-end', () => { exit.begin(false) })
-  current.on('closed', () => { if (window === current) window = null })
+  current.on('closed', () => { if (window === current) { privateKeyTokens.clear(); window = null } })
   current.once('ready-to-show', () => current.show())
   await current.loadURL(rendererUrl)
 }
@@ -249,13 +260,44 @@ if (primaryInstance) void app.whenReady().then(async () => {
   ipcMain.handle(DESKTOP_CHANNELS.open, (event) => sessions.open(authorize(event)))
   ipcMain.handle(DESKTOP_CHANNELS.send, (event, id: unknown, message: unknown) => sessions.send(authorize(event), id, message))
   ipcMain.handle(DESKTOP_CHANNELS.close, (event, id: unknown) => sessions.close(authorize(event), id))
+  ipcMain.handle(CREDENTIAL_CHANNELS.pickPrivateKey, async (event) => {
+    const owner = authorize(event)
+    const current = window
+    if (!current || pickingPrivateKey) return null
+    const generation = pickerGeneration
+    pickingPrivateKey = true
+    try {
+      const sshDirectory = join(homedir(), '.ssh')
+      const result = await dialog.showOpenDialog(current, {
+        title: '选择 SSH 私钥文件', defaultPath: existsSync(sshDirectory) ? sshDirectory : homedir(),
+        properties: ['openFile', 'showHiddenFiles'],
+      }).catch(() => { throw new Error('无法选择私钥文件，请重新尝试。') })
+      const path = result.filePaths[0]
+      if (result.canceled || !path || current.isDestroyed() || current !== window || generation !== pickerGeneration) return null
+      authorize(event)
+      readPrivateKeyFile(path)
+      const oldest = privateKeyTokens.keys().next()
+      if (privateKeyTokens.size >= 16 && !oldest.done) privateKeyTokens.delete(oldest.value)
+      const token = randomUUID()
+      privateKeyTokens.set(token, { path, owner })
+      return { token, name: basename(path) }
+    } finally { pickingPrivateKey = false }
+  })
   ipcMain.handle(CREDENTIAL_CHANNELS.save, (event, id: unknown, raw: unknown) => {
-    authorize(event)
+    const owner = authorize(event)
     if (!credentialsRecovered) throw new Error('认证存储恢复尚未完成，请刷新后重试。')
     if (typeof raw !== 'string' || raw.length > 262_144) throw new Error('无效的 SSH 认证配置。')
     let options: unknown
     try { options = JSON.parse(raw) } catch { throw new Error('无效的 SSH 认证配置。') }
-    credentialStore().save(id, options)
+    const input = parseSshCredentialInput(options)
+    if (!input || !credentialId(id)) throw new Error('无效的 SSH 认证配置。')
+    if (input.auth.method === 'privateKeyFile') {
+      const entry = privateKeyTokens.get(input.auth.token)
+      if (!entry || entry.owner !== owner || entry.savedId) throw new Error('所选私钥文件已失效，请重新选择私钥文件。')
+      readPrivateKeyFile(entry.path)
+      credentialStore().save(id, { ...input, auth: { method: 'privateKeyFile', keyPath: entry.path, passphrase: input.auth.passphrase } })
+      entry.savedId = id
+    } else credentialStore().save(id, input)
   })
   ipcMain.handle(CREDENTIAL_CHANNELS.recover, (event, raw: unknown) => {
     authorize(event)
@@ -270,6 +312,10 @@ if (primaryInstance) void app.whenReady().then(async () => {
   ipcMain.handle(CREDENTIAL_CHANNELS.remove, (event, ids: unknown) => {
     authorize(event)
     credentialStore().remove(ids)
+    // A rolled-back record releases its selection so the same form can retry.
+    for (const entry of privateKeyTokens.values()) {
+      if (entry.savedId && Array.isArray(ids) && ids.includes(entry.savedId)) delete entry.savedId
+    }
   })
   ipcMain.handle(DIRECTORY_CHANNEL, async (event) => {
     authorize(event)

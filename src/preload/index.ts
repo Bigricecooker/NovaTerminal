@@ -105,6 +105,8 @@ contextBridge.exposeInMainWorld('novaWindow', windowApi)
 const directoryApi: DesktopDirectoryApi = { pick: () => ipcRenderer.invoke(DIRECTORY_CHANNEL) }
 contextBridge.exposeInMainWorld('novaDirectories', directoryApi)
 const credentialApi: DesktopCredentialApi = {
+  pickPrivateKey: () => ipcRenderer.invoke(CREDENTIAL_CHANNELS.pickPrivateKey)
+    .catch((error: unknown) => publicFailure(error, '无法选择私钥文件，请确认文件存在且有读取权限。')),
   recover: (document) => typeof document === 'string' && document.length <= MAX_ASSET_DOCUMENT_UNITS
     ? ipcRenderer.invoke(CREDENTIAL_CHANNELS.recover, document).catch((error: unknown) => publicFailure(error, '认证存储恢复失败，请检查本机存储权限后刷新。'))
     : Promise.reject(new Error('资产配置无效，未清理认证信息。')),
@@ -112,6 +114,7 @@ const credentialApi: DesktopCredentialApi = {
     const raw = JSON.stringify(options)
     if (raw.length > 262_144) return Promise.reject(new Error('SSH credential size limit exceeded'))
     return ipcRenderer.invoke(CREDENTIAL_CHANNELS.save, id, raw)
+      .catch((error: unknown) => publicFailure(error, '无法安全保存 SSH 认证信息，请检查系统密钥库和本机存储。'))
   },
   remove: (ids) => ipcRenderer.invoke(CREDENTIAL_CHANNELS.remove, ids),
 }

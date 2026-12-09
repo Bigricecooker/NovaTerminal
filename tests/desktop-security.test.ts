@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { APP_URL, DEV_URL, assetPath, desktopMessage, trustedFrame, windowAction } from '../src/main/security.ts'
 import { createDesktopSessions, type SessionProcess } from '../src/main/sessions.ts'
 import { publicErrorMessage, type DesktopEvent } from '../src/shared/desktop-api.ts'
+import { parseSshCredentialInput } from '../src/shared/terminal-protocol.ts'
 import { DEFAULT_SETTINGS } from '../src/shared/settings.ts'
 import { terminalInputChunks } from '../src/shared/terminal-input.ts'
 
@@ -94,7 +95,8 @@ test('saved SSH credentials resolve after ownership checks and never return to t
   const events: DesktopEvent[] = []
   const sessions = createDesktopSessions(() => { const child = new FakeProcess(); children.push(child); return child }, (_owner, event) => events.push(event), (reference) => {
     lookups++
-    if (reference.assetId === 'missing') throw new Error('do-not-expose-secret-or-path')
+    if (reference.assetId === 'missing') throw new Error('ENOENT: /secret/key')
+    if (reference.assetId === 'deleted') throw new Error('无法读取所选私钥文件，请编辑连接重新选择。')
     return { host: reference.host, port: reference.port, username: reference.username, auth: { method: 'password', password: 'only-the-worker-receives-this' } }
   })
   const savedSsh = { assetId: 'saved', host: 'server.invalid', port: 22, username: 'operator' }
@@ -109,7 +111,10 @@ test('saved SSH credentials resolve after ownership checks and never return to t
     const missing = sessions.open(1)
     assert.equal(sessions.send(1, missing, JSON.stringify({ type: 'start', cols: 80, rows: 24, savedSsh: { ...savedSsh, assetId: 'missing' } })), false)
     assert.equal(children.length, 1)
-    assert.ok(!JSON.stringify(events).includes('do-not-expose-secret-or-path'))
+    assert.ok(JSON.stringify(events).includes('无法读取此连接的系统安全存储认证信息'))
+    assert.ok(!JSON.stringify(events).includes('/secret/key'))
+    assert.equal(sessions.send(1, sessions.open(1), JSON.stringify({ type: 'start', cols: 80, rows: 24, savedSsh: { ...savedSsh, assetId: 'deleted' } })), false)
+    assert.ok(JSON.stringify(events).includes('无法读取所选私钥文件，请编辑连接重新选择。'))
     assert.ok(!JSON.stringify(events).includes('only-the-worker-receives-this'))
   } finally { sessions.dispose(); for (const child of children) child.kill() }
 })
@@ -221,4 +226,14 @@ test('desktop input batches reject invalid tails and oversized or non-input mess
     Array.from({ length: 4 }, () => ({ type: 'input', data: '\x01'.repeat(16_384) })),
   ]) assert.equal(desktopMessage(JSON.stringify(batch)), null)
   assert.deepEqual(desktopMessage(JSON.stringify([input])), [input])
+})
+
+test('file credential input accepts only a selection token and bounded passphrase', () => {
+  const endpoint = { host: 'server.invalid', port: 22, username: 'test' }
+  const auth = { method: 'privateKeyFile', token: '00000000-0000-4000-8000-000000000000', passphrase: '' }
+  assert.deepEqual(parseSshCredentialInput({ ...endpoint, auth }), { ...endpoint, auth })
+  for (const change of [{ token: '../local' }, { token: '-'.repeat(36) }, { keyPath: '/local' }, { passphrase: 'x'.repeat(4097) }]) {
+    assert.equal(parseSshCredentialInput({ ...endpoint, auth: { ...auth, ...change } }), null)
+  }
+  assert.equal(parseSshCredentialInput({ ...endpoint, auth, keyPath: '/local' }), null)
 })

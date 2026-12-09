@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createCipheriv, createDecipheriv, generateKeyPairSync, randomBytes } from 'node:crypto'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { createCredentialStore, type CredentialProtector } from '../src/main/credential-store.ts'
+import { createCredentialStore, readPrivateKeyFile, type CredentialProtector } from '../src/main/credential-store.ts'
 import type { SavedSshConnection, SshOptions } from '../src/shared/terminal-protocol.ts'
 
 const options: SshOptions = { host: 'server.invalid', port: 22, username: 'operator', auth: { method: 'password', password: 'never-store-plaintext' } }
@@ -133,4 +133,58 @@ test('recovery rejects invalid documents before deletion and preserves unrelated
   lock()
   store.recover({ version: 1, assets: [] })
   assert.deepEqual(readdirSync(directory), ['unrelated.bin'])
+})
+
+test('stored file credentials resolve the current key after restart without copying key material', (t) => {
+  const { directory, protector, store } = fixture(t)
+  const keyPath = join(directory, 'selected-key')
+  const passphrase = 'test-key-passphrase'
+  const key = () => generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8', cipher: 'aes-256-cbc', passphrase }).toString()
+  const original = key()
+  writeFileSync(keyPath, original)
+  store.save(reference.assetId, { ...options, auth: { method: 'privateKeyFile', keyPath, passphrase } })
+  const ciphertext = readFileSync(join(directory, 'asset-server-one.bin'))
+  for (const secret of [original.trim(), passphrase, keyPath]) assert.ok(!ciphertext.includes(secret))
+  assert.deepEqual(JSON.parse(protector.decrypt(ciphertext)).options.auth, { method: 'privateKeyFile', keyPath, passphrase })
+  const restored = createCredentialStore(directory, protector)
+  const expected = (privateKey: string) => ({ ...options, auth: { method: 'privateKey', privateKey: privateKey.trim(), passphrase } })
+  assert.deepEqual(restored.load(reference), expected(original))
+  const replacement = key()
+  writeFileSync(keyPath, replacement)
+  assert.deepEqual(restored.load(reference), expected(replacement))
+  rmSync(keyPath)
+  assert.throws(() => restored.load(reference), { message: '无法读取所选私钥文件，请确认文件存在且有读取权限，或编辑连接重新选择。' })
+})
+
+test('private key file preflight rejects invalid sizes, encodings, public keys and directories', (t) => {
+  const { directory } = fixture(t)
+  const path = join(directory, 'selected')
+  for (const [content, error] of [
+    ['', /文件为空/], [' \n', /文件为空/], [Buffer.alloc(65537), /64 KiB/], [Buffer.from([0xff]), /UTF-8/],
+    ['data\0', /UTF-8/], ['ssh-ed25519 AAAA', /公钥/], ['plain text', /不是有效/],
+  ] as const) {
+    writeFileSync(path, content)
+    assert.throws(() => readPrivateKeyFile(path), error)
+  }
+  assert.throws(() => readPrivateKeyFile('relative'), /路径无效/)
+  assert.throws(() => readPrivateKeyFile(directory), /普通文件|无法读取/)
+  const maximum = '-----BEGIN OPENSSH PRIVATE KEY-----'.padEnd(65536, ' ')
+  writeFileSync(path, maximum)
+  assert.equal(readPrivateKeyFile(path), maximum.trim())
+})
+
+test('private key file preflight follows symlinks and checks the target', (t) => {
+  const { directory } = fixture(t)
+  const target = join(directory, 'original')
+  const link = join(directory, 'link')
+  const key = generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()
+  writeFileSync(target, key)
+  try { symlinkSync(target, link, 'file') }
+  catch (error) {
+    if (process.platform === 'win32' && error instanceof Error && 'code' in error && error.code === 'EPERM') return t.skip('Symlink creation requires privileges')
+    throw error
+  }
+  assert.equal(readPrivateKeyFile(link), key.trim())
+  writeFileSync(target, Buffer.alloc(65537))
+  assert.throws(() => readPrivateKeyFile(link), /64 KiB/)
 })

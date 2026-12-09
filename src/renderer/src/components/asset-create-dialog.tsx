@@ -7,11 +7,11 @@ import { SshConnectionFields } from '@/components/ssh-connection-fields'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { MAX_GROUP_DEPTH, groupOptions, type Asset, type AssetDraft } from '@/lib/assets'
-import type { SshOptions } from '@shared/terminal-protocol'
+import type { SshCredentialInput } from '@shared/terminal-protocol'
 
 export function AssetCreateDialog({ kind, assets, disabled, atLimit, onSave, parentId, onClose }: {
   kind: 'group' | 'connection'; assets: Asset[]; disabled: boolean; atLimit: boolean
-  onSave: (draft: AssetDraft, ssh?: { options: SshOptions; connect: boolean }) => Promise<string | null>
+  onSave: (draft: AssetDraft, ssh?: { options: SshCredentialInput; connect: boolean }) => Promise<string | null>
   parentId: string | null; onClose: () => void
 }) {
   const [error, setError] = useState('')
@@ -31,6 +31,7 @@ export function AssetCreateDialog({ kind, assets, disabled, atLimit, onSave, par
     if (!name || Array.from(name).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) { setError('请输入有效名称。'); return }
     const base = { name, parentId: text('parentId') || null }
     const connecting = kind === 'connection' && (event.nativeEvent instanceof SubmitEvent && event.nativeEvent.submitter?.getAttribute('value') !== 'save')
+    if (text('authMethod') === 'privateKeyFile' && !text('privateKeyToken')) { setError('请先选择本机私钥文件。'); return }
     const options = kind === 'connection' ? sshOptionsFromForm(data) : null
     if (kind === 'connection' && !options) { setError('请检查主机、端口、用户名及认证信息。'); return }
     if (connecting && atLimit) { setError('终端数量已达上限，请先关闭一个标签，或仅保存配置。'); return }
