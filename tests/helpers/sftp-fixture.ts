@@ -14,6 +14,8 @@ export async function sftpFixture() {
   let nextFileStat: { mode?: number; size?: number } | undefined
   let supported = true
   let extraNames: string[] = []
+  let execHandler: ((command: string) => Promise<string> | string) | undefined
+  let execCount = 0
   let authentications = 0
   let channels = 0
   const { STATUS_CODE: status, OPEN_MODE: flags } = ssh2.utils.sftp
@@ -33,6 +35,18 @@ export async function sftpFixture() {
         const shell = acceptShell(); shells.push(shell)
         shell.on('error', () => {})
         shell.on('data', (data: Buffer) => shell.write(data))
+      })
+      session.on('exec', (acceptExec, rejectExec, info) => {
+        if (!execHandler) { rejectExec(); return }
+        execCount++
+        const handler = execHandler
+        const stream = acceptExec()
+        stream.on('error', () => {})
+        void Promise.resolve(handler(info.command)).then((output) => {
+          stream.write(output)
+          stream.exit(0)
+          stream.end()
+        }, () => { stream.exit(1); stream.end() })
       })
       session.on('sftp', (acceptSftp, reject) => {
         if (!supported) { reject(); return }
@@ -122,7 +136,8 @@ export async function sftpFixture() {
   if (!address || typeof address === 'string') throw new Error('Missing fixture address')
   return {
     port: address.port, files, shells,
-    authCount: () => authentications, channelCount: () => channels,
+    authCount: () => authentications, channelCount: () => channels, execCount: () => execCount,
+    setExecHandler: (handler?: (command: string) => Promise<string> | string) => { execHandler = handler },
     holdNextDirectory: (gate: Promise<void>) => { nextDirectoryGate = gate },
     holdNextFileClose: (gate: Promise<void>) => { nextFileCloseGate = gate },
     overrideNextFileStat: (stat: { mode?: number; size?: number }) => { nextFileStat = stat },

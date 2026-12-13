@@ -4,10 +4,14 @@ import ssh2, { type ClientChannel, type ConnectConfig } from 'ssh2'
 import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, SSH_HANDSHAKE_TIMEOUT, SSH_START_TIMEOUT, type ClientMessage, type ServerMessage, type SshOptions } from '../shared/terminal-protocol.ts'
 import { hostKeyAlgorithm, type KnownHosts } from './known-hosts.ts'
 import { createSftpOperations } from './sftp.ts'
-import type { SftpEvent, SftpRequest } from '../shared/sftp.ts'
+import { parseCwdProbeOutput, type SftpEvent, type SftpRequest } from '../shared/sftp.ts'
 import { MAX_QUEUED_INPUT_BYTES, type InputMessage } from '../shared/terminal-input.ts'
 
 const { Client } = ssh2
+const MAX_PROBE_BYTES = 8_192
+const PROBE_TIMEOUT_MS = 3_000
+// Read-only probe on an independent exec channel; avoids backslashes and nested quotes for POSIX/fish/csh login shells.
+const CWD_PROBE_COMMAND = `sh -c 'uname -n 2>/dev/null || echo; if [ -d "/proc/$$" ]; then read -r l < "/proc/$PPID/stat" 2>/dev/null; r=\${l##*") "}; set -f; set -- $r; p2=$2; t1=$5; set +f; f() { fp=$1; fc=$2; fs=$3; for x in $fc; do [ "$x" = "$fs" ] && continue; read -r l < "/proc/$x/stat" 2>/dev/null || continue; r=\${l##*") "}; set -f; set -- $r; set +f; if [ "$2" = "$fp" ] && [ -n "$5" ] && [ "$5" != "0" ]; then s=$x; g=$6; return 0; fi; done; return 1; }; s=; g=; c=; [ -r "/proc/$PPID/task/$PPID/children" ] && read -r c < "/proc/$PPID/task/$PPID/children"; [ -n "$c" ] && f "$PPID" "$c" "$$"; if [ -z "$s" ] && [ "$t1" = "0" ] && [ -n "$p2" ] && [ -r "/proc/$p2/task/$p2/children" ]; then read -r c < "/proc/$p2/task/$p2/children"; [ -n "$c" ] && f "$p2" "$c" "$PPID"; fi; if [ -z "$s" ]; then for d in /proc/[0-9]*/stat; do x=\${d#/proc/}; x=\${x%/stat}; [ "$x" = "$$" ] && continue; read -r l < "$d" 2>/dev/null || continue; r=\${l##*") "}; set -f; set -- $r; set +f; case "$5" in ""|0) continue ;; esac; if [ "$2" = "$PPID" ]; then s=$x; g=$6; break; fi; if [ "$t1" = "0" ] && [ "$2" = "$p2" ] && [ "$x" != "$PPID" ]; then s=$x; g=$6; fi; done; fi; for p in "$g" "$s"; do [ -n "$p" ] && [ "$p" -gt 0 ] 2>/dev/null || continue; d=$(readlink "/proc/$p/cwd" 2>/dev/null || { cd -P "/proc/$p/cwd" 2>/dev/null && pwd -P; }); if [ -n "$d" ] && [ -d "$d" ]; then printf "%s" "$d"; break; fi; done; elif command -v ps >/dev/null 2>&1 && command -v lsof >/dev/null 2>&1; then set -f; set -- $(ps -o ppid=,tty= -p "$PPID" 2>/dev/null); p2=$1; t1=$2; set +f; ps -o pid=,ppid=,tty=,tpgid= -A 2>/dev/null | { s=; g=; while read -r x pp tt tg; do case "$tt" in "?"|"??"|"") continue ;; esac; if [ "$pp" = "$PPID" ] && [ "$x" != "$$" ]; then s=$x; g=$tg; break; fi; case "$t1" in "?"|"??"|"") if [ "$pp" = "$p2" ] && [ "$x" != "$PPID" ]; then s=$x; g=$tg; fi ;; esac; done; for p in "$g" "$s"; do [ -n "$p" ] && [ "$p" -gt 0 ] 2>/dev/null || continue; d=$(lsof -a -p "$p" -d cwd -Fn 2>/dev/null | while IFS= read -r ln; do if [ "\${ln#n/}" != "$ln" ]; then printf "%s" "\${ln#n}"; break; fi; done); if [ -n "$d" ] && [ -d "$d" ]; then printf "%s" "$d"; break; fi; done; }; fi'`
 
 export function createSshSession(
   options: SshOptions, cols: number, rows: number,
@@ -32,10 +36,66 @@ export function createSshSession(
 
   let phaseTimer: ReturnType<typeof setTimeout> | undefined
   let closing: Promise<void> | undefined
+  let probeUnsupported = false
+  let probeQueued = false
+  let probe: { stream?: ClientChannel; timer: ReturnType<typeof setTimeout> } | undefined
+  const clearProbe = () => {
+    if (!probe) return
+    clearTimeout(probe.timer)
+    probe.stream?.destroy()
+    probe = undefined
+  }
+  const probeCwd = () => {
+    if (finished || !channel || probeUnsupported) return
+    if (probe) { probeQueued = true; return }
+    const current: { stream?: ClientChannel; timer: ReturnType<typeof setTimeout> } = {
+      timer: setTimeout(() => {
+        if (probe !== current) return
+        probeQueued = false
+        clearProbe()
+      }, PROBE_TIMEOUT_MS),
+    }
+    current.timer.unref()
+    probe = current
+    const finish = (disable = false) => {
+      if (probe !== current) return
+      clearTimeout(current.timer)
+      probe = undefined
+      if (disable) { probeUnsupported = true; probeQueued = false; return }
+      if (probeQueued && !finished && channel) { probeQueued = false; probeCwd() }
+    }
+    try {
+      client.exec(CWD_PROBE_COMMAND, (error, stream) => {
+        if (finished || probe !== current) { stream?.destroy(); return }
+        if (error) { finish(true); return }
+        current.stream = stream
+        const chunks: Buffer[] = []
+        let bytes = 0
+        let overflow = false
+        stream.stderr.resume()
+        stream.stderr.on('error', () => {})
+        stream.on('data', (chunk: Buffer) => {
+          bytes += chunk.length
+          if (bytes > MAX_PROBE_BYTES) { overflow = true; stream.destroy(); return }
+          chunks.push(chunk)
+        })
+        stream.on('error', () => finish())
+        stream.on('close', () => {
+          if (!finished && !overflow && probe === current) {
+            const parsed = parseCwdProbeOutput(Buffer.concat(chunks).toString('utf8'))
+            if (parsed) send({ type: 'cwd', ...parsed })
+          }
+          finish()
+        })
+      })
+    } catch { finish(true) }
+  }
   const close = (): Promise<void> => {
     if (closing) return closing
     finished = true
     keyboardPassword = undefined
+    probeQueued = false
+    clearProbe()
     clearTimeout(phaseTimer)
     clearInterval(watchdog)
     verification = undefined
@@ -188,6 +248,7 @@ export function createSshSession(
       switch (message.type) {
         case 'resize': channel.setWindow(message.rows, message.cols, 0, 0); break
         case 'clear': break // xterm clears locally; never inject commands into the remote Shell.
+        case 'probe-cwd': probeCwd(); break
         case 'ack':
           if (message.count > pending) { fail('SSH 输出确认无效。'); return }
           pending -= message.count

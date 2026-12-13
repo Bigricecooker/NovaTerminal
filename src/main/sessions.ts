@@ -167,6 +167,7 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
         if (message.count > current.pending) { fail(id, '终端输出确认无效。'); return false }
         current.pending -= message.count
       }
+      if (message.type === 'probe-cwd' && (!current.ssh || !current.ready)) return true
       if (message.type === 'input') return writeInput(id, current, [message])
       try { current.worker?.postMessage(message); return true }
       catch { fail(id, '终端传输已关闭。'); return false }

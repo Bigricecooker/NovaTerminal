@@ -130,6 +130,9 @@ test('desktop sessions enforce ownership, limits, acknowledgements and isolated 
     assert.throws(() => sessions.close(2, id), /unavailable/)
     assert.ok(sessions.send(1, id, '{"type":"start","cols":80,"rows":24}'))
     children[0]?.emit('message', { type: 'ready', shell: 'test' })
+    const sentBeforeProbe = children[0]?.sent.length ?? 0
+    assert.ok(sessions.send(1, id, '{"type":"probe-cwd"}'))
+    assert.equal(children[0]?.sent.length, sentBeforeProbe, 'Local PTY sessions must not forward SSH CWD probes')
     children[0]?.emit('message', { type: 'output', data: 'hello' })
     assert.ok(sessions.send(1, id, '{"type":"ack","count":5}'))
     assert.equal(sessions.send(1, id, '{"type":"ack","count":1}'), false)

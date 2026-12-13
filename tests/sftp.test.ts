@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { remoteName, remotePath, sftpEvent, sftpRequest, sshWorkingDirectory } from '../src/shared/sftp.ts'
+import { parseCwdProbeOutput, remoteHost, remoteName, remotePath, sftpEvent, sftpRequest, sshWorkingDirectory } from '../src/shared/sftp.ts'
+import { validateClientMessage, validateServerMessage } from '../src/shared/terminal-protocol.ts'
 import { sessionHarness, wait } from './helpers/session-client.ts'
 import { sftpFixture } from './helpers/sftp-fixture.ts'
 
@@ -14,12 +15,34 @@ test('SSH directory reports decode bounded absolute paths on the current host', 
   assert.equal(sshWorkingDirectory('file://SERVER.example/home/%E4%B8%AD%E6%96%87%20%23%25', host), '/home/中文 #%')
   assert.equal(sshWorkingDirectory('file:///linked/../dir', host), '/linked/../dir')
   assert.equal(sshWorkingDirectory('file://[::1]/', '::1'), '/')
+  assert.equal(sshWorkingDirectory('file://ubuntu-prod/var/log', '192.168.1.50', 'ubuntu-prod.internal'), '/var/log')
+  assert.equal(sshWorkingDirectory('file://UBUNTU-PROD.internal/var/log', '192.168.1.50', 'ubuntu-prod.internal'), '/var/log')
+  assert.equal(sshWorkingDirectory('file://other-host/var/log', '192.168.1.50', 'ubuntu-prod.internal'), null)
+  assert.equal(sshWorkingDirectory('file://192/var/log', '10.0.0.1', '192.168.1.50'), null)
   for (const report of ['https://server.example/path', 'file://other.example/path', 'file://user@server.example/path',
     'file://server.example:22/path', 'file://server.example', 'file:relative', 'file:///a?x', 'file:///a#x',
     'file:///bad%ZZ', 'file:///bad%00', 'file:///bad%0A', 'file:///bad\tpath', 'file:///bad\\path',
     'file:///' + 'x'.repeat(4096), 'file:///' + '%61'.repeat(14_000)]) {
     assert.equal(sshWorkingDirectory(report, host), null)
   }
+})
+
+test('CWD probe output and protocol messages validate bounded hosts and absolute paths', () => {
+  assert.deepEqual(parseCwdProbeOutput('ubuntu-prod.local\n/var/log'), { host: 'ubuntu-prod.local', path: '/var/log' })
+  assert.deepEqual(parseCwdProbeOutput('ubuntu-prod\r\n/home/中文 dir \r\n'), { host: 'ubuntu-prod', path: '/home/中文 dir ' })
+  assert.deepEqual(parseCwdProbeOutput('\n/tmp'), { path: '/tmp' })
+  assert.deepEqual(parseCwdProbeOutput('ubuntu-prod\n'), { host: 'ubuntu-prod' })
+  assert.deepEqual(parseCwdProbeOutput('ubuntu-prod\nrelative/path'), { host: 'ubuntu-prod' })
+  assert.equal(parseCwdProbeOutput(''), null)
+  assert.equal(parseCwdProbeOutput('\nrelative'), null)
+  assert.equal(parseCwdProbeOutput('x'.repeat(8_193)), null)
+  assert.equal(remoteHost('bad host'), false)
+  assert.equal(remoteHost('bad/host'), false)
+  assert.deepEqual(validateClientMessage({ type: 'probe-cwd' }), { type: 'probe-cwd' })
+  assert.deepEqual(validateServerMessage({ type: 'cwd', host: 'ubuntu', path: '/tmp' }), { type: 'cwd', host: 'ubuntu', path: '/tmp' })
+  assert.equal(validateServerMessage({ type: 'cwd' }), null)
+  assert.equal(validateServerMessage({ type: 'cwd', path: 'relative' }), null)
+  assert.equal(validateServerMessage({ type: 'cwd', host: 'bad/host' }), null)
 })
 
 test('SFTP validates bounded paths, names, requests, listings and progress', () => {
@@ -130,4 +153,64 @@ test('real SFTP shares SSH trust, streams files, protects existing targets, canc
   await wait(() => client.progress().slice(lastProgress).some((event) => event.transferred > 0))
   await client.close(); await closed
   assert.ok((await readdir(temporary)).every((name) => !name.endsWith('.part') && name !== 'closed.bin'))
+})
+
+test('SSH CWD probe uses an independent exec channel, coalesces requests and degrades when unsupported', { timeout: 25_000 }, async (t) => {
+  const temporary = await mkdtemp(join(tmpdir(), 'nova-cwd-probe-'))
+  const remote = await sftpFixture()
+  const harness = sessionHarness(t, join(temporary, 'known-hosts'))
+  t.after(async () => { await remote.close(); await rm(temporary, { recursive: true, force: true }) })
+
+  // 1. Server rejects exec -> degrades silently without breaking the interactive shell.
+  const rejectedClient = harness.connect()
+  rejectedClient.send({ type: 'start', cols: 80, rows: 24, ssh: { host: '127.0.0.1', port: remote.port, username: 'test', auth: { method: 'password', password: 'temporary' } } })
+  await wait(() => rejectedClient.messages.some((event) => event.type === 'host-key'))
+  const key = rejectedClient.messages.find((event) => event.type === 'host-key')
+  assert.ok(key?.type === 'host-key')
+  rejectedClient.send({ type: 'host-key-response', fingerprint: key.fingerprint, accept: true })
+  await wait(() => rejectedClient.messages.some((event) => event.type === 'ready'))
+  rejectedClient.send({ type: 'probe-cwd' })
+  rejectedClient.send({ type: 'input', data: 'PROBE_REJECTED_ALIVE' })
+  await wait(() => rejectedClient.output().includes('PROBE_REJECTED_ALIVE'))
+  assert.equal(rejectedClient.messages.some((event) => event.type === 'cwd'), false)
+  await rejectedClient.close()
+
+  // 2. Server supports exec -> returns host/cwd, coalesces concurrent probes and drops oversized output.
+  let currentDir = '/home/test'
+  let gate: Promise<void> | undefined
+  let replyOverride: string | undefined
+  remote.setExecHandler(async () => {
+    const pending = gate; gate = undefined
+    if (pending) await pending
+    if (replyOverride !== undefined) { const out = replyOverride; replyOverride = undefined; return out }
+    return `ubuntu-box.local\n${currentDir}`
+  })
+  const client = harness.connect()
+  client.send({ type: 'start', cols: 80, rows: 24, ssh: { host: '127.0.0.1', port: remote.port, username: 'test', auth: { method: 'password', password: 'temporary' } } })
+  await wait(() => client.messages.some((event) => event.type === 'ready'))
+  const beforeShellOutput = client.output()
+  client.send({ type: 'probe-cwd' })
+  await wait(() => client.messages.some((event) => event.type === 'cwd' && event.path === '/home/test' && event.host === 'ubuntu-box.local'))
+  assert.equal(client.output(), beforeShellOutput, 'CWD probe must never inject into the interactive shell')
+
+  let releaseProbe = () => {}
+  gate = new Promise<void>((resolve) => { releaseProbe = resolve })
+  const beforeCoalesce = remote.execCount()
+  client.send({ type: 'probe-cwd' })
+  await wait(() => remote.execCount() === beforeCoalesce + 1)
+  currentDir = '/home/test/empty'
+  client.send({ type: 'probe-cwd' })
+  client.send({ type: 'probe-cwd' })
+  releaseProbe()
+  await wait(() => client.messages.some((event) => event.type === 'cwd' && event.path === '/home/test/empty'))
+  assert.equal(remote.execCount(), beforeCoalesce + 2, 'Concurrent probes should coalesce to at most one follow-up')
+
+  replyOverride = 'ubuntu-box.local\n/' + 'a'.repeat(9_000)
+  const beforeOverflow = client.messages.filter((event) => event.type === 'cwd').length
+  client.send({ type: 'probe-cwd' })
+  await wait(() => remote.execCount() === beforeCoalesce + 3)
+  client.send({ type: 'input', data: 'AFTER_OVERFLOW_ALIVE' })
+  await wait(() => client.output().includes('AFTER_OVERFLOW_ALIVE'))
+  assert.equal(client.messages.filter((event) => event.type === 'cwd').length, beforeOverflow)
+  await client.close()
 })

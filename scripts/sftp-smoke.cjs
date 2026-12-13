@@ -157,8 +157,33 @@ app.once('browser-window-created', (_event, window) => {
       assert.equal(remote.authCount(), 1)
       await evaluate('window.novaTerminal.close(window.__events.find(e => e.message?.type === "ready").id)')
       await wait('window.__events.some(e => e.closed)')
+
+      // Verify independent exec CWD probing and remote-hostname OSC 7 matching on a reconnect without shell OSC 7 config.
+      let probedDirectory = '/home/test/empty'
+      remote.setExecHandler(() => `ubuntu-box.local\n${probedDirectory}`)
+      await wait('Array.from(document.querySelectorAll("button")).some(b => b.textContent.trim() === "重新连接")')
+      await evaluate('window.__events = []')
+      await click('重新连接')
+      await wait('window.__events.some(e => e.message?.type === "ready")')
+      await click('文件传输')
+      await wait(pathIs('/home/test/empty'))
+      probedDirectory = '/home/test'
+      await evaluate('document.querySelector(".xterm-helper-textarea").focus()')
+      window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' })
+      window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' })
+      await wait(pathIs('/home/test'))
+      remote.shells[1].write('\x1b]7;file://ubuntu-box/home\x07')
+      await wait(pathIs('/home'))
+      remote.shells[1].write('\x1b]7;file://foreign-box/home/test\x07')
+      await delay(350)
+      assert.ok(await evaluate(pathIs('/home')), 'A foreign hostname must remain rejected even when remoteHost is known')
+      await click('关闭')
+      await wait('!' + inPanel(''))
+      await evaluate('window.novaTerminal.close(window.__events.find(e => e.message?.type === "ready").id)')
+      await wait('window.__events.some(e => e.closed)')
+
       await remote.close(); remote = undefined
-      console.log('Desktop smoke passed: SFTP shared SSH trust, OSC 7 directory following, manual pause and deferred follow, picker cancellation, upload/download bytes, progress, collision protection, cancellation, sandbox, small dark layout and live terminal.')
+      console.log('Desktop smoke passed: SFTP shared SSH trust, OSC 7 and exec CWD directory following, manual pause and deferred follow, picker cancellation, upload/download bytes, progress, collision protection, cancellation, sandbox, small dark layout and live terminal.')
       const closed = once(window, 'closed'); window.close(); await closed; app.quit()
     } catch (error) {
       console.error(error)

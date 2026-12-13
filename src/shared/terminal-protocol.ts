@@ -1,4 +1,5 @@
 import { isShell, type Shell } from './settings.ts'
+import { remoteHost, remotePath } from './sftp.ts'
 export const MAX_SESSIONS = 4
 export const MAX_INPUT = 16_384
 export const MAX_BUFFER = 1_048_576
@@ -29,6 +30,7 @@ export type ClientMessage =
   | { type: 'resize'; cols: number; rows: number }
   | { type: 'ack'; count: number }
   | { type: 'clear' }
+  | { type: 'probe-cwd' }
 
 export type ServerMessage =
   | { type: 'ready'; shell: string }
@@ -36,6 +38,7 @@ export type ServerMessage =
   | { type: 'exit'; code: number }
   | { type: 'error'; message: string }
   | { type: 'host-key'; host: string; port: number; fingerprint: string }
+  | { type: 'cwd'; path?: string; host?: string }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -94,6 +97,7 @@ export function validateClientMessage(value: unknown): ClientMessage | null {
   if (!isRecord(value)) return null
   switch (value.type) {
     case 'clear': return { type: 'clear' }
+    case 'probe-cwd': return { type: 'probe-cwd' }
     case 'host-key-response':
       return fingerprint(value.fingerprint) && typeof value.accept === 'boolean'
         ? { type: 'host-key-response', fingerprint: value.fingerprint, accept: value.accept } : null
@@ -149,6 +153,12 @@ export function validateServerMessage(value: unknown): ServerMessage | null {
         ? { type: 'exit', code: value.code } : null
     case 'error':
       return typeof value.message === 'string' ? { type: 'error', message: value.message } : null
+    case 'cwd': {
+      const path = value.path === undefined ? undefined : remotePath(value.path) && value.path.startsWith('/') ? value.path : null
+      const host = value.host === undefined ? undefined : remoteHost(value.host) ? value.host : null
+      if (path === null || host === null || (path === undefined && host === undefined)) return null
+      return { type: 'cwd', ...(path !== undefined ? { path } : {}), ...(host !== undefined ? { host } : {}) }
+    }
     default: return null
   }
 }

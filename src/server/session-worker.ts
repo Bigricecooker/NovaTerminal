@@ -134,6 +134,7 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
         }
         case 'resize': pty?.resize(message.cols, message.rows); break
         case 'clear': pty?.clear(); break
+        case 'probe-cwd': break // Only SSH sessions probe remote working directories.
         case 'ack':
           if (message.count > pending) { fail('终端输出确认无效。'); return }
           pending -= message.count

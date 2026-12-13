@@ -23,7 +23,7 @@ import { AlertDialog, AlertDialogContent, AlertDialogHeader, AlertDialogTitle, A
 type Session = { phase: Phase; detail: string; shell: string }
 type HostKey = Extract<ServerMessage, { type: 'host-key' }>
 type SearchControls = { search: SearchAddon; regexSearch: ReturnType<typeof createRegexSearch> }
-type Controls = SearchControls & { terminal: Terminal; fit: () => void; trust: (key: HostKey, accept: boolean) => void }
+type Controls = SearchControls & { terminal: Terminal; fit: () => void; trust: (key: HostKey, accept: boolean) => void; probeCwd: () => void }
 
 function terminalTheme(): ITheme {
   const style = getComputedStyle(document.documentElement)
@@ -52,7 +52,13 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
   const [notice, setNotice] = useState('')
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [filesOpen, setFilesOpen] = useState(false)
+  const filesOpenRef = useRef(false)
+  useEffect(() => { filesOpenRef.current = filesOpen }, [filesOpen])
+  const followRef = useRef(true)
+  const remoteHostRef = useRef<string | null>(null)
   const [terminalDirectory, setTerminalDirectory] = useState<string | null>(null)
+  const handleFollowChange = useCallback((enabled: boolean) => { followRef.current = enabled }, [])
+  const syncDirectory = useCallback(() => { controls.current?.probeCwd() }, [])
   const [selection, setSelection] = useState(false)
   const [searchAddon, setSearchAddon] = useState<SearchControls | null>(null)
   const searchOpenRef = useRef(false)
@@ -97,10 +103,19 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
     let ended = false
     let started = false
     let ready = false
+    let probesRemaining = 0
+    let osc7SinceInput = false
+    let probeTimer = 0
+    const clearProbeTimer = () => { clearTimeout(probeTimer); probeTimer = 0 }
     const directoryReport = target.kind === 'ssh' ? terminal.parser.registerOscHandler(7, (report) => {
       if (ready && !ended && !disposed) {
-        const path = sshWorkingDirectory(report, target.host)
-        if (path !== null) setTerminalDirectory(path)
+        const path = sshWorkingDirectory(report, target.host, remoteHostRef.current)
+        if (path !== null) {
+          osc7SinceInput = true
+          probesRemaining = 0
+          clearProbeTimer()
+          setTerminalDirectory(path)
+        }
       }
       return true
     }) : undefined
@@ -172,10 +187,15 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
     const send = (message: ClientMessage) => {
       if (!disposed && transport.isOpen()) transport.send(message)
     }
+    const requestProbe = () => {
+      if (!disposed && !ended && ready && target.kind === 'ssh') send({ type: 'probe-cwd' })
+    }
     const stop = (phase: 'closed' | 'error', detail: string) => {
       if (disposed || ended) return
       ended = true
       ready = false
+      probesRemaining = 0
+      clearProbeTimer()
       clearTimeout(timeout)
       terminal.options.disableStdin = true
       setHostKey(null)
@@ -214,6 +234,12 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
     window.addEventListener('resize', scheduleFit)
     const sendInput = (data: string, binary?: true) => {
       if (!ready || ended) return
+      if (!binary && target.kind === 'ssh' && filesOpenRef.current && followRef.current
+        && (data.includes('\r') || data.includes('\n') || data.includes('\u0004'))) {
+        osc7SinceInput = false
+        probesRemaining = 2
+        clearProbeTimer()
+      }
       void transport.sendInput(data, binary).then((accepted) => {
         if (!accepted && !disposed && !ended) setNotice('输入超过缓冲或速率限制，请稍后分段粘贴。')
       })
@@ -244,7 +270,25 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
           // Confirm UTF-16 code units only after xterm has consumed the chunk.
           terminal.write(message.data, () => {
             if (!ended) send({ type: 'ack', count: message.data.length })
+            if (!disposed && !ended && ready && target.kind === 'ssh'
+              && filesOpenRef.current && followRef.current && activeRef.current
+              && probesRemaining > 0 && !osc7SinceInput) {
+              clearProbeTimer()
+              probeTimer = window.setTimeout(() => {
+                probeTimer = 0
+                if (disposed || ended || !ready || !filesOpenRef.current || !followRef.current || !activeRef.current || osc7SinceInput) return
+                if (terminal.buffer.active.type === 'alternate') return
+                if (probesRemaining > 0) {
+                  probesRemaining -= 1
+                  requestProbe()
+                }
+              }, 250)
+            }
           })
+          break
+        case 'cwd':
+          if (message.host) remoteHostRef.current = message.host
+          if (message.path) setTerminalDirectory(message.path)
           break
         case 'exit': stop('closed', `Shell 已退出，退出码 ${message.code}。`); break
         case 'error': stop('error', message.message); break
@@ -260,6 +304,7 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
       search,
       regexSearch,
       fit: scheduleFit,
+      probeCwd: requestProbe,
       trust: (key, accept) => {
         send({ type: 'host-key-response', fingerprint: key.fingerprint, accept })
         setHostKey(null)
@@ -279,6 +324,8 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
       element.removeEventListener('pointerdown', startSelection)
       window.removeEventListener('pointerup', finishSelection)
       clearTimeout(timeout)
+      clearProbeTimer()
+      remoteHostRef.current = null
       cancelAnimationFrame(frame)
       observer.disconnect()
       window.removeEventListener('resize', scheduleFit)
@@ -375,6 +422,7 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
       {target.kind === 'ssh' && sessionId && filesOpen && (
         <SftpBrowser key={sessionId} sessionId={sessionId} label={label} active={active}
           terminalDirectory={terminalDirectory} connected={session.phase === 'running'}
+          onFollowChange={handleFollowChange} onSyncDirectory={syncDirectory}
           onClose={() => { setFilesOpen(false); if (activeRef.current) controls.current?.terminal.focus() }} />
       )}
       </div>

@@ -18,12 +18,33 @@ export function remotePath(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 4_096 && !/\p{Cc}/u.test(value)
 }
 
-export function sshWorkingDirectory(report: string, host: string): string | null {
+export function remoteHost(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 253 && !/[\s/?#@\\]|\p{Cc}/u.test(value)
+}
+
+export function parseCwdProbeOutput(output: string): { path?: string; host?: string } | null {
+  if (output.length > 8_192) return null
+  const newline = output.indexOf('\n')
+  const rawHost = (newline === -1 ? output : output.slice(0, newline)).replace(/\r$/, '').trim()
+  const rawPath = newline === -1 ? '' : output.slice(newline + 1).replace(/\r?\n$/, '')
+  const host = remoteHost(rawHost) ? rawHost : undefined
+  const path = remotePath(rawPath) && rawPath.startsWith('/') ? rawPath : undefined
+  if (!host && !path) return null
+  return { ...(host ? { host } : {}), ...(path ? { path } : {}) }
+}
+
+export function sshWorkingDirectory(report: string, host: string, remoteHostname?: string | null): string | null {
   if (report.length > 40_000 || /\p{Cc}/u.test(report)) return null
   const uri = /^file:\/\/([^/]*)(\/[^?#\\]*)$/i.exec(report)
   if (!uri?.[2]) return null
-  const expectedHost = host.includes(':') ? `[${host}]` : host
-  if (uri[1] && uri[1].toLowerCase() !== expectedHost.toLowerCase()) return null
+  if (uri[1]) {
+    const reported = uri[1].toLowerCase()
+    const expectedHost = (host.includes(':') ? `[${host}]` : host).toLowerCase()
+    const knownRemote = remoteHostname?.toLowerCase()
+    const shortRemote = knownRemote && knownRemote.includes('.') && !/^[0-9.]+$/.test(knownRemote) && !knownRemote.includes(':')
+      ? knownRemote.split('.')[0] : undefined
+    if (reported !== expectedHost && reported !== knownRemote && (!shortRemote || reported !== shortRemote)) return null
+  }
   try {
     // Let the server resolve path segments so symlink traversal keeps its meaning.
     const path = decodeURIComponent(uri[2])

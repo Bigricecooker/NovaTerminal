@@ -9,8 +9,9 @@ import { Progress } from '@/components/ui/progress'
 import { Switch } from '@/components/ui/switch'
 import type { SftpProgress, SftpResult } from '@shared/sftp'
 
-export function SftpBrowser({ sessionId, label, active, connected, terminalDirectory, onClose }: {
-  sessionId: string; label: string; active: boolean; connected: boolean; terminalDirectory: string | null; onClose: () => void
+export function SftpBrowser({ sessionId, label, active, connected, terminalDirectory, onFollowChange, onSyncDirectory, onClose }: {
+  sessionId: string; label: string; active: boolean; connected: boolean; terminalDirectory: string | null
+  onFollowChange?: (enabled: boolean) => void; onSyncDirectory?: () => void; onClose: () => void
 }) {
   const [directory, setDirectory] = useState<(Extract<SftpResult, { kind: 'directory' }> & { requestedPath: string }) | null>(null)
   const [path, setPath] = useState('.')
@@ -70,6 +71,10 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
     return () => { mounted.current = false; unsubscribe?.(); if (running.current) void window.novaSftp?.cancel(sessionId).catch(() => {}) }
   }, [sessionId])
   useEffect(() => {
+    onFollowChange?.(follow)
+    if (active && connected && follow) onSyncDirectory?.()
+  }, [active, connected, follow, onFollowChange, onSyncDirectory])
+  useEffect(() => {
     if (!active || !connected || busy || !followPath || attemptedPath === followPath) return
     const version = followVersion.current
     const timer = window.setTimeout(() => { void perform('list', followPath, version) }, 200)
@@ -104,7 +109,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
       </form>
       <div className="flex shrink-0 flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={!connected || busy || !directory || directory.path === '/'} onClick={() => { if (directory) browse(`${directory.path}/..`) }}><ArrowUpIcon data-icon="inline-start" />上级目录</Button>
-        <Button size="sm" variant="outline" disabled={!connected || busy} onClick={() => { void perform('list', followPath ?? directory?.path ?? '.') }}><RefreshCwIcon data-icon="inline-start" />刷新</Button>
+        <Button size="sm" variant="outline" disabled={!connected || busy} onClick={() => { if (follow) onSyncDirectory?.(); void perform('list', followPath ?? directory?.path ?? '.') }}><RefreshCwIcon data-icon="inline-start" />刷新</Button>
         <Button size="sm" disabled={!canTransfer} onClick={() => { if (canTransfer) void perform('upload', directory.path) }}><UploadIcon data-icon="inline-start" />上传文件</Button>
       </div>
       {error && <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>}
