@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { parseCwdProbeOutput, remoteHost, remoteName, remotePath, sftpEvent, sftpRequest, sshWorkingDirectory } from '../src/shared/sftp.ts'
+import { formatFileSize, parseCwdProbeOutput, remoteHost, remoteName, remotePath, sftpEvent, sftpRequest, sshWorkingDirectory } from '../src/shared/sftp.ts'
 import { validateClientMessage, validateServerMessage } from '../src/shared/terminal-protocol.ts'
 import { sessionHarness, wait } from './helpers/session-client.ts'
 import { sftpFixture } from './helpers/sftp-fixture.ts'
@@ -43,6 +43,12 @@ test('CWD probe output and protocol messages validate bounded hosts and absolute
   assert.equal(validateServerMessage({ type: 'cwd' }), null)
   assert.equal(validateServerMessage({ type: 'cwd', path: 'relative' }), null)
   assert.equal(validateServerMessage({ type: 'cwd', host: 'bad/host' }), null)
+  assert.equal(formatFileSize(0), '0 B')
+  assert.equal(formatFileSize(17), '17 B')
+  assert.equal(formatFileSize(1_024), '1.0 KiB')
+  assert.equal(formatFileSize(300_016), '293 KiB')
+  assert.equal(formatFileSize(1_572_864), '1.5 MiB')
+  assert.equal(formatFileSize(-1), '0 B')
 })
 
 test('SFTP validates bounded paths, names, requests, listings and progress', () => {

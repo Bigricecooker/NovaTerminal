@@ -52,6 +52,16 @@ export function sshWorkingDirectory(report: string, host: string, remoteHostname
   } catch { return null }
 }
 
+export function formatFileSize(bytes: number): string {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) return '0 B'
+  if (bytes < 1_024) return `${bytes} B`
+  const units = ['KiB', 'MiB', 'GiB', 'TiB']
+  let value = bytes / 1_024
+  let index = 0
+  while (value >= 1_024 && index < units.length - 1) { value /= 1_024; index += 1 }
+  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`
+}
+
 export function remoteName(value: unknown): value is string {
   return remotePath(value) && value.length <= 255 && value !== '.' && value !== '..' && !/[\\/]/.test(value)
 }

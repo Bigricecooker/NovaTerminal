@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ShieldCheckIcon } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { FolderOpenIcon, FolderSyncIcon, ShieldCheckIcon } from 'lucide-react'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
@@ -40,9 +41,9 @@ function terminalTheme(): ITheme {
   }
 }
 
-export function TerminalSession({ dark, settings, active, label, target, onPhase, onReconnect }: {
-  dark: boolean; settings: Settings; active: boolean; label: string; target: TerminalTarget
-  onPhase: (phase: Phase) => void; onReconnect: () => void
+export function TerminalSession({ dark, settings, active, selected, label, target, tabActionContainer, onPhase, onReconnect }: {
+  dark: boolean; settings: Settings; active: boolean; selected: boolean; label: string; target: TerminalTarget
+  tabActionContainer: HTMLElement | null; onPhase: (phase: Phase) => void; onReconnect: () => void
 }) {
   const container = useRef<HTMLDivElement>(null)
   const controls = useRef<Controls | null>(null)
@@ -373,6 +374,20 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
 
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label={label}>
+      {selected && target.kind === 'ssh' && tabActionContainer && createPortal(
+        <Button
+          size="sm"
+          variant={filesOpen ? 'secondary' : 'ghost'}
+          aria-expanded={filesOpen}
+          disabled={session.phase !== 'running' || !sessionId}
+          title={filesOpen ? '关闭文件传输' : '打开文件传输'}
+          onClick={() => setFilesOpen((open) => !open)}
+        >
+          {filesOpen ? <FolderOpenIcon data-icon="inline-start" /> : <FolderSyncIcon data-icon="inline-start" />}
+          文件传输
+        </Button>,
+        tabActionContainer,
+      )}
       {searchAddon && <TerminalSearch {...searchAddon} onClear={clearSearch} onClose={() => {
         clearSearch()
         searchOpenRef.current = false; setSearchAddon(null); controls.current?.terminal.focus()
@@ -433,7 +448,6 @@ export function TerminalSession({ dark, settings, active, label, target, onPhase
           <p className="min-w-0 break-all">{session.shell && `${session.shell} · `}{session.detail}</p>
         </div>
         <div className="flex shrink-0 items-center gap-4 font-mono tabular-nums">
-          {target.kind === 'ssh' && <Button size="xs" variant="outline" aria-expanded={filesOpen} disabled={session.phase !== 'running' || !sessionId} onClick={() => setFilesOpen(!filesOpen)}>文件传输</Button>}
           {(session.phase === 'error' || session.phase === 'closed') && <Button size="xs" variant="outline" onClick={onReconnect}>重新连接</Button>}
           {size && <span aria-label={`${size.cols} 列 ${size.rows} 行`}>{size.cols} × {size.rows}</span>}
           <span className="hidden sm:inline">UTF-8</span>
