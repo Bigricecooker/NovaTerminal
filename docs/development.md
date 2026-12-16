@@ -68,7 +68,8 @@ npm run test:package
 | `src/main/security.ts`、`src/main/sessions.ts` | IPC 来源 / 参数 / 归属校验、会话限额与清理 |
 | `src/server/session-worker.ts` | 独立进程持有本地 PTY 或 SSH 会话，共用协议及背压 |
 | `src/shared/sftp.ts`、`src/server/sftp.ts` | SFTP 协议边界、目录读取与流式传输 |
-| `src/renderer/src/components/sftp-browser.tsx` | 远端目录、系统文件选择、传输进度与取消 |
+| `src/shared/remote-ops.ts`、`src/server/ssh-exec.ts`、`src/server/remote-ops.ts` | 有界 SSH `exec` 执行器、系统监控与进程管理协议及解析 |
+| `src/renderer/src/components/sftp-browser.tsx`、`remote-monitor.tsx`、`process-manager.tsx` | 互斥右侧工具抽屉：远端文件、系统监控与进程管理 |
 | `src/main/session-worker.ts` | Electron utility process 的消息适配 |
 | `src/server/ssh-session.ts`、`src/server/known-hosts.ts` | SSH 会话、主机校验与指纹记录 |
 
@@ -96,6 +97,12 @@ SSH 会话在连接时启动 20 秒握手计时，进入主机密钥校验时清
 目录通过 opendir / readdir(handle) 逐批读取，兼容当前 ssh2 版本的 EOF 状态码。传输使用 pipeline 和 AbortController；请求空闲 30 秒取消，关闭 SSH 等待取消与临时文件清理，再结束 utility process。上传和下载先检查目标，仅在远端返回 NO_SUCH_FILE 或本地返回 ENOENT 时继续。上传先独占写临时文件再用标准 SFTP rename；下载先写同目录临时文件再通过 link 非覆盖发布。安全边界与故障残留见安全说明。
 
 SSH 标签结合 xterm 的同步 OSC 7 处理器与独立只读 `exec` 探测保存最近一次有效目录。仅当文件面板打开且开启跟随时，页面才通过无参数 `probe-cwd` 请求会话进程探测交互 Shell 目录及远端主机名（终端回车 / Ctrl+D 后输出稳定 250ms 触发，若已收到 OSC 7 则跳过；单会话并发探测合并为至多一次后续探测）。并排或上下排列的文件面板只在当前标签可见、跟随开启且没有文件操作时读取最新目录。200ms 内的目录变化合并处理，同一目录失败后可显式刷新。切换标签不会串用报告，重连创建的新会话重新开始跟踪。
+
+## SSH 系统监控与进程管理
+
+`src/server/ssh-exec.ts` 为目录探测、系统监控与进程管理提供统一的独立有界 `exec` 执行原语（超时、stdout/stderr 字节上限与取消销毁）。`src/server/remote-ops.ts` 在会话进程内保存上一次 CPU 与网卡计数，通过相邻两次采样差值计算 CPU 占比与实时上下行速率，避免在远端执行阻塞等待。
+
+界面侧在 `TerminalSession` 标签栏右侧提供互斥抽屉（`文件传输` / `监控` / `进程`）。`RemoteMonitor`（默认 3 秒）与 `ProcessManager`（默认 5 秒）均使用链式 `setTimeout` 轮询，等待上一次请求完成后才调度下一次，并在切离标签、收起面板、手动暂停、打开终止确认弹窗或断连时立即停止。进程终止信号走固定模板且校验正整数 PID，界面禁用 `PID 1` 并要求二次确认。
 
 ## 设置与终端生命周期
 
@@ -145,6 +152,7 @@ npm test
 npm run build
 npm run test:desktop
 npm run test:sftp
+npm run test:remote
 npm run test:sidebar
 npm run test:p0
 npm run test:acceptance
@@ -154,6 +162,7 @@ npm run test:recovery
 | 测试文件 | 主要覆盖 |
 | --- | --- |
 | `tests/sftp.test.ts` | SFTP 字段边界、真实本机协议传输、同名保护、文件关闭应答延迟时的取消、会话关闭及失败隔离 |
+| `tests/remote-ops.test.ts` | 系统监控 `/proc`/`df`/`net` 与 `ps`（含 BusyBox）解析、非 Linux 降级、控制字符清洗、PID/信号边界、主进程归属/并发及临时 SSH `exec` 集成 |
 | `tests/assets.test.ts` | 资产字段、数量、层级、引用、搜索、重命名、移动 / 删除子树、展开规则与存储边界 |
 | `tests/terminal-tabs.test.ts` | 标签增删、选择、上限、排序及会话身份保留 |
 | `tests/terminal-session.test.ts` | 桌面会话管理下的协议拒绝、真实本地 Shell、尺寸、输入 / 输出背压与关闭隔离 |
@@ -198,6 +207,8 @@ macOS 的系统 Keychain 授权对话框可能阻塞自动化。可对 `scripts/
 
 `tests/sftp.test.ts` 驱动正式会话管理器和会话核心，另覆盖空文件、恶意名称过滤、目录上限、SFTP 不支持、传输中取消 / 关闭以及本地和远端临时文件清理；归属与未就绪拒绝另在桌面安全测试覆盖。真实外部 SFTP 服务、Windows / Linux、非硬链接文件系统、大文件容量与故障断网残留仍需专项验证。
 
+`tests/remote-ops.test.ts` 覆盖监控 `/proc`/`df`/`net` 与 `ps`（含 BusyBox）解析、非 Linux 降级、控制字符清洗、PID/信号边界、主进程归属/并发/关闭清理，以及本机临时 SSH `exec` 集成验证。`npm run test:remote` 构建并运行真实 Electron，验证 `监控` / `进程` / `文件传输` 互斥抽屉切换、自动二次采样、PID 1 保护及二次确认结束进程后刷新；真实远端 Linux / 容器 / 非 Linux 兼容性仍需单独验收。
+
 ## 桌面交互测试
 
 1. 执行 `npm run dev`，等待 Electron 窗口可见；确认开发页面来自本项目的 `127.0.0.1:5180`。使用 `npm start` 检查已构建的应用。
@@ -221,8 +232,6 @@ npm audit --registry=https://registry.npmjs.org
 
 ## 文档与许可
 
-README 面向使用者，本文维护开发与验证方法，`docs/ai-context.md` 仅保留后续协作需要的状态和决策。`docs/plans/` 用于跨模块任务的范围、验收和进度，完成后将有效决策整合进长期文档，删除重复过程记录。
-
-个人操作、本机环境排障、工具使用经历和单次审查 / 验收流水保留在 `docs/local/`；该目录由 `.gitignore` 排除。正式文档只保留通用方法、已确认的项目约束和可维护的决策。
+README 面向使用者，本文维护开发与验证方法，`docs/ai-context.md` 仅保留后续协作需要的状态和决策。`docs/plans/`（短期计划）与 `docs/local/`（个人操作、本机排障与单次审查流水）均由 `.gitignore` 排除、不提交；完成后将有效决策整合进正式文档并删除过时记录。
 
 依赖、组件、模板与字体的上游许可保存在 `THIRD_PARTY_NOTICES.txt` 和 `licenses/`。精简文档时保留原始版权与许可文本，不能将其视为重复说明删除。

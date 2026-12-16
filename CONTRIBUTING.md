@@ -54,7 +54,7 @@
 ```text
 feat(assets): add connection search
 fix(terminal): preserve output when switching tabs
-docs: document browser test workflow
+docs: update desktop verification guide
 build(deps): update terminal dependencies
 chore(repo): initialize NovaTerminal repository
 ```
