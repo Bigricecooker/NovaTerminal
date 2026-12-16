@@ -71,7 +71,11 @@ export function sessionHarness(t: TestContext, directory?: string) {
         },
       })
       return {
-        id, progress: () => progress.filter((event) => event.id === id), sftp: (operation: Parameters<typeof sessions.sftp>[2]) => sessions.sftp(1, id, operation), cancelSftp: () => sessions.cancelSftp(1, id), messages, send, sendRaw, wait, output: () => output, isOpen: () => open,
+        id, progress: () => progress.filter((event) => event.id === id),
+        sftp: (operation: Parameters<typeof sessions.sftp>[2]) => sessions.sftp(1, id, operation),
+        cancelSftp: () => sessions.cancelSftp(1, id),
+        remote: (operation: Parameters<typeof sessions.remote>[2]) => sessions.remote(1, id, operation),
+        messages, send, sendRaw, wait, output: () => output, isOpen: () => open,
         close: async () => { sessions.close(1, id); await exited },
         acknowledge: () => {
           acknowledge = true

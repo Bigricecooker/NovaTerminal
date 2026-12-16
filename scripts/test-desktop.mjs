@@ -12,7 +12,8 @@ delete env.NOVA_DEV_SERVER
 const dev = process.argv.includes('--dev')
 const sidebar = process.argv.includes('--sidebar')
 const sftp = process.argv.includes('--sftp')
-if (sftp) await build({ entryPoints: ['tests/helpers/sftp-fixture.ts'], outfile: 'test-results/sftp-fixture.cjs', bundle: true, platform: 'node', format: 'cjs', packages: 'external' })
+const remoteOps = process.argv.includes('--remote-ops')
+if (sftp || remoteOps) await build({ entryPoints: ['tests/helpers/sftp-fixture.ts'], outfile: 'test-results/sftp-fixture.cjs', bundle: true, platform: 'node', format: 'cjs', packages: 'external' })
 let server
 if (dev) {
   server = await createServer({ logLevel: 'error' })
@@ -23,7 +24,7 @@ const temporary = await mkdtemp(join(tmpdir(), 'novaterminal-desktop-test-'))
 env.APPDATA = temporary
 env.XDG_CONFIG_HOME = temporary
 env.NOVA_TEST_PROFILE = temporary
-const args = [sftp ? 'scripts/sftp-smoke.cjs' : process.argv.includes('--acceptance') ? 'scripts/p0-acceptance.cjs' : process.argv.includes('--p0') ? 'scripts/p0-smoke.cjs' : sidebar ? 'scripts/sidebar-smoke.cjs' : 'scripts/electron-smoke.cjs']
+const args = [remoteOps ? 'scripts/remote-ops-smoke.cjs' : sftp ? 'scripts/sftp-smoke.cjs' : process.argv.includes('--acceptance') ? 'scripts/p0-acceptance.cjs' : process.argv.includes('--p0') ? 'scripts/p0-smoke.cjs' : sidebar ? 'scripts/sidebar-smoke.cjs' : 'scripts/electron-smoke.cjs']
 const entry = process.argv.slice(2).find((argument) => !argument.startsWith('--'))
 const mockKeychain = process.platform === 'darwin' && process.argv.includes('--mock-keychain')
 if (entry || mockKeychain) args.push(resolve(entry || 'out/electron/main.cjs'))

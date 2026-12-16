@@ -14,7 +14,8 @@ export async function sftpFixture() {
   let nextFileStat: { mode?: number; size?: number } | undefined
   let supported = true
   let extraNames: string[] = []
-  let execHandler: ((command: string) => Promise<string> | string) | undefined
+  type ExecReply = string | { stdout?: string; stderr?: string; code?: number }
+  let execHandler: ((command: string) => Promise<ExecReply> | ExecReply) | undefined
   let execCount = 0
   let authentications = 0
   let channels = 0
@@ -43,8 +44,15 @@ export async function sftpFixture() {
         const stream = acceptExec()
         stream.on('error', () => {})
         void Promise.resolve(handler(info.command)).then((output) => {
-          stream.write(output)
-          stream.exit(0)
+          if (typeof output === 'string') {
+            stream.write(output)
+            stream.exit(0)
+            stream.end()
+            return
+          }
+          if (output.stdout) stream.write(output.stdout)
+          if (output.stderr) stream.stderr.write(output.stderr)
+          stream.exit(output.code ?? 0)
           stream.end()
         }, () => { stream.exit(1); stream.end() })
       })
@@ -137,7 +145,7 @@ export async function sftpFixture() {
   return {
     port: address.port, files, shells,
     authCount: () => authentications, channelCount: () => channels, execCount: () => execCount,
-    setExecHandler: (handler?: (command: string) => Promise<string> | string) => { execHandler = handler },
+    setExecHandler: (handler?: (command: string) => Promise<ExecReply> | ExecReply) => { execHandler = handler },
     holdNextDirectory: (gate: Promise<void>) => { nextDirectoryGate = gate },
     holdNextFileClose: (gate: Promise<void>) => { nextFileCloseGate = gate },
     overrideNextFileStat: (stat: { mode?: number; size?: number }) => { nextFileStat = stat },

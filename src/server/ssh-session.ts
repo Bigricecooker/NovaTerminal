@@ -4,7 +4,10 @@ import ssh2, { type ClientChannel, type ConnectConfig } from 'ssh2'
 import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, SSH_HANDSHAKE_TIMEOUT, SSH_START_TIMEOUT, type ClientMessage, type ServerMessage, type SshOptions } from '../shared/terminal-protocol.ts'
 import { hostKeyAlgorithm, type KnownHosts } from './known-hosts.ts'
 import { createSftpOperations } from './sftp.ts'
+import { createRemoteOperations } from './remote-ops.ts'
+import { runBoundedExec, type ActiveExec } from './ssh-exec.ts'
 import { parseCwdProbeOutput, type SftpEvent, type SftpRequest } from '../shared/sftp.ts'
+import type { RemoteEvent, RemoteRequest } from '../shared/remote-ops.ts'
 import { MAX_QUEUED_INPUT_BYTES, type InputMessage } from '../shared/terminal-input.ts'
 
 const { Client } = ssh2
@@ -17,10 +20,12 @@ export function createSshSession(
   options: SshOptions, cols: number, rows: number,
   knownHosts: KnownHosts, send: (message: ServerMessage) => void,
   sendSftp: (event: SftpEvent) => void,
+  sendRemote: (event: RemoteEvent) => void = () => {},
 ) {
   const { host, port, username } = options
   const client = new Client()
   const files = createSftpOperations(client, sendSftp)
+  const remoteOps = createRemoteOperations(client, sendRemote)
   let channel: ClientChannel | undefined
   let keyboardPassword = options.auth.method === 'password' ? options.auth.password : undefined
   let triedKeyboard = false
@@ -38,57 +43,29 @@ export function createSshSession(
   let closing: Promise<void> | undefined
   let probeUnsupported = false
   let probeQueued = false
-  let probe: { stream?: ClientChannel; timer: ReturnType<typeof setTimeout> } | undefined
+  let probe: ActiveExec | undefined
   const clearProbe = () => {
     if (!probe) return
-    clearTimeout(probe.timer)
-    probe.stream?.destroy()
+    probe.cancel()
     probe = undefined
   }
   const probeCwd = () => {
     if (finished || !channel || probeUnsupported) return
     if (probe) { probeQueued = true; return }
-    const current: { stream?: ClientChannel; timer: ReturnType<typeof setTimeout> } = {
-      timer: setTimeout(() => {
-        if (probe !== current) return
-        probeQueued = false
-        clearProbe()
-      }, PROBE_TIMEOUT_MS),
-    }
-    current.timer.unref()
+    const current = runBoundedExec(client, CWD_PROBE_COMMAND, { timeoutMs: PROBE_TIMEOUT_MS, maxStdoutBytes: MAX_PROBE_BYTES })
     probe = current
-    const finish = (disable = false) => {
+    void current.promise.then((outcome) => {
       if (probe !== current) return
-      clearTimeout(current.timer)
       probe = undefined
-      if (disable) { probeUnsupported = true; probeQueued = false; return }
+      if (!outcome.ok) {
+        if (outcome.reason === 'unsupported') { probeUnsupported = true; probeQueued = false; return }
+        if (outcome.reason === 'timeout') { probeQueued = false; return }
+      } else if (!finished) {
+        const parsed = parseCwdProbeOutput(outcome.stdout)
+        if (parsed) send({ type: 'cwd', ...parsed })
+      }
       if (probeQueued && !finished && channel) { probeQueued = false; probeCwd() }
-    }
-    try {
-      client.exec(CWD_PROBE_COMMAND, (error, stream) => {
-        if (finished || probe !== current) { stream?.destroy(); return }
-        if (error) { finish(true); return }
-        current.stream = stream
-        const chunks: Buffer[] = []
-        let bytes = 0
-        let overflow = false
-        stream.stderr.resume()
-        stream.stderr.on('error', () => {})
-        stream.on('data', (chunk: Buffer) => {
-          bytes += chunk.length
-          if (bytes > MAX_PROBE_BYTES) { overflow = true; stream.destroy(); return }
-          chunks.push(chunk)
-        })
-        stream.on('error', () => finish())
-        stream.on('close', () => {
-          if (!finished && !overflow && probe === current) {
-            const parsed = parseCwdProbeOutput(Buffer.concat(chunks).toString('utf8'))
-            if (parsed) send({ type: 'cwd', ...parsed })
-          }
-          finish()
-        })
-      })
-    } catch { finish(true) }
+    })
   }
   const close = (): Promise<void> => {
     if (closing) return closing
@@ -96,6 +73,7 @@ export function createSshSession(
     keyboardPassword = undefined
     probeQueued = false
     clearProbe()
+    remoteOps.close()
     clearTimeout(phaseTimer)
     clearInterval(watchdog)
     verification = undefined
@@ -227,6 +205,10 @@ export function createSshSession(
       files.request(request)
     },
     cancelSftp: files.cancel,
+    remote: (request: RemoteRequest) => {
+      if (finished || !channel) { sendRemote({ type: 'remote-result', requestId: request.requestId, error: 'SSH 会话尚未就绪或已关闭。' }); return }
+      remoteOps.request(request)
+    },
     writeInput: (data: Buffer) => {
       if (finished || !channel?.writable || channel.writableLength + data.length > MAX_QUEUED_INPUT_BYTES) return false
       channel.write(data)

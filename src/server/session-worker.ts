@@ -8,11 +8,12 @@ import { createKnownHosts, type KnownHosts } from './known-hosts.ts'
 import { createSshSession, type SshSession } from './ssh-session.ts'
 import { resolveLocalShell } from './local-shell.ts'
 import { sftpRequest, type SftpEvent } from '../shared/sftp.ts'
+import { remoteRequest, type RemoteEvent } from '../shared/remote-ops.ts'
 import { validateInputBatch, type InputResult } from '../shared/terminal-input.ts'
 import { createPtyInput } from './pty-input.ts'
 
 export type WorkerTransport = {
-  send: (message: ServerMessage | SftpEvent | InputResult, callback: (error: Error | null) => void) => void
+  send: (message: ServerMessage | SftpEvent | RemoteEvent | InputResult, callback: (error: Error | null) => void) => void
   onMessage: (callback: (message: unknown) => void) => void
   onDisconnect: (callback: () => void) => void
 }
@@ -28,7 +29,7 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
   let ending = false
   let lastAck = Date.now()
 
-  function send(message: ServerMessage | SftpEvent | InputResult, callback?: () => void) {
+  function send(message: ServerMessage | SftpEvent | RemoteEvent | InputResult, callback?: () => void) {
     transport.send(message, (error) => {
       if (error) shutdown()
       else callback?.()
@@ -69,6 +70,11 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
       return
     }
     if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'sftp-cancel') { ssh?.cancelSftp(); return }
+    if (remoteRequest(raw)) {
+      if (ssh) ssh.remote(raw)
+      else send({ type: 'remote-result', requestId: raw.requestId, error: '远端监控与进程管理仅适用于已连接的 SSH 会话。' })
+      return
+    }
     if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'input-batch') {
       if (!('requestId' in raw) || typeof raw.requestId !== 'number' || !Number.isSafeInteger(raw.requestId)
         || !('messages' in raw)) { fail('终端收到无效消息。'); return }
@@ -92,7 +98,7 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
           if (message.ssh) {
             ssh = createSshSession(message.ssh, message.cols, message.rows, knownHosts, (output) => {
               send(output, output.type === 'error' || output.type === 'exit' ? shutdown : undefined)
-            }, (output) => send(output))
+            }, (output) => send(output), (output) => send(output))
             return
           }
           const windows = process.platform === 'win32'

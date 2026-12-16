@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { FolderOpenIcon, FolderSyncIcon, ShieldCheckIcon } from 'lucide-react'
+import { ActivityIcon, FolderOpenIcon, FolderSyncIcon, ListTreeIcon, ShieldCheckIcon } from 'lucide-react'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { SftpBrowser } from '@/components/sftp-browser'
+import { RemoteMonitor } from '@/components/remote-monitor'
+import { ProcessManager } from '@/components/process-manager'
 import { TerminalSearch } from '@/components/terminal-search'
 import { createRegexSearch } from '@/lib/regex-search'
 import '@xterm/xterm/css/xterm.css'
@@ -52,9 +54,11 @@ export function TerminalSession({ dark, settings, active, selected, label, targe
   useEffect(() => { settingsRef.current = settings }, [settings])
   const [notice, setNotice] = useState('')
   const [sessionId, setSessionId] = useState<string | null>(null)
-  const [filesOpen, setFilesOpen] = useState(false)
+  const [panel, setPanel] = useState<'sftp' | 'monitor' | 'processes' | null>(null)
   const filesOpenRef = useRef(false)
-  useEffect(() => { filesOpenRef.current = filesOpen }, [filesOpen])
+  useEffect(() => { filesOpenRef.current = panel === 'sftp' }, [panel])
+  const togglePanel = (next: 'sftp' | 'monitor' | 'processes') => setPanel((current) => current === next ? null : next)
+  const closePanel = () => { setPanel(null); if (activeRef.current) controls.current?.terminal.focus() }
   const followRef = useRef(true)
   const remoteHostRef = useRef<string | null>(null)
   const [terminalDirectory, setTerminalDirectory] = useState<string | null>(null)
@@ -375,17 +379,41 @@ export function TerminalSession({ dark, settings, active, selected, label, targe
   return (
     <section className="flex min-h-0 flex-1 flex-col" aria-label={label}>
       {selected && target.kind === 'ssh' && tabActionContainer && createPortal(
-        <Button
-          size="sm"
-          variant={filesOpen ? 'secondary' : 'ghost'}
-          aria-expanded={filesOpen}
-          disabled={session.phase !== 'running' || !sessionId}
-          title={filesOpen ? '关闭文件传输' : '打开文件传输'}
-          onClick={() => setFilesOpen((open) => !open)}
-        >
-          {filesOpen ? <FolderOpenIcon data-icon="inline-start" /> : <FolderSyncIcon data-icon="inline-start" />}
-          文件传输
-        </Button>,
+        <div className="flex items-center gap-1">
+          <Button
+            size="sm"
+            variant={panel === 'sftp' ? 'secondary' : 'ghost'}
+            aria-expanded={panel === 'sftp'}
+            disabled={session.phase !== 'running' || !sessionId}
+            title={panel === 'sftp' ? '关闭文件传输' : '打开文件传输'}
+            onClick={() => togglePanel('sftp')}
+          >
+            {panel === 'sftp' ? <FolderOpenIcon data-icon="inline-start" /> : <FolderSyncIcon data-icon="inline-start" />}
+            文件传输
+          </Button>
+          <Button
+            size="sm"
+            variant={panel === 'monitor' ? 'secondary' : 'ghost'}
+            aria-expanded={panel === 'monitor'}
+            disabled={session.phase !== 'running' || !sessionId}
+            title={panel === 'monitor' ? '关闭系统监控' : '打开系统监控'}
+            onClick={() => togglePanel('monitor')}
+          >
+            <ActivityIcon data-icon="inline-start" />
+            监控
+          </Button>
+          <Button
+            size="sm"
+            variant={panel === 'processes' ? 'secondary' : 'ghost'}
+            aria-expanded={panel === 'processes'}
+            disabled={session.phase !== 'running' || !sessionId}
+            title={panel === 'processes' ? '关闭进程管理' : '打开进程管理'}
+            onClick={() => togglePanel('processes')}
+          >
+            <ListTreeIcon data-icon="inline-start" />
+            进程
+          </Button>
+        </div>,
         tabActionContainer,
       )}
       {searchAddon && <TerminalSearch {...searchAddon} onClear={clearSearch} onClose={() => {
@@ -434,11 +462,19 @@ export function TerminalSession({ dark, settings, active, selected, label, targe
           <ContextMenuItem onSelect={() => { clearSearch(); controls.current?.terminal.clear() }}>清屏</ContextMenuItem>
         </ContextMenuGroup>
       </ContextMenuContent></ContextMenu>
-      {target.kind === 'ssh' && sessionId && filesOpen && (
+      {target.kind === 'ssh' && sessionId && panel === 'sftp' && (
         <SftpBrowser key={sessionId} sessionId={sessionId} label={label} active={active}
           terminalDirectory={terminalDirectory} connected={session.phase === 'running'}
           onFollowChange={handleFollowChange} onSyncDirectory={syncDirectory}
-          onClose={() => { setFilesOpen(false); if (activeRef.current) controls.current?.terminal.focus() }} />
+          onClose={closePanel} />
+      )}
+      {target.kind === 'ssh' && sessionId && panel === 'monitor' && (
+        <RemoteMonitor key={sessionId} sessionId={sessionId} label={label} active={active}
+          connected={session.phase === 'running'} onClose={closePanel} />
+      )}
+      {target.kind === 'ssh' && sessionId && panel === 'processes' && (
+        <ProcessManager key={sessionId} sessionId={sessionId} label={label} active={active}
+          connected={session.phase === 'running'} onClose={closePanel} />
       )}
       </div>
       {notice && <div className="flex shrink-0 items-center justify-between gap-2 px-4 text-xs" role="status">{notice}<Button variant="ghost" size="xs" onClick={() => setNotice('')}>关闭提示</Button></div>}

@@ -2,6 +2,7 @@ import type { ServerMessage, SshCredentialInput } from './terminal-protocol.ts'
 import type { DesktopMessage } from './terminal-input.ts'
 import type { Settings, SettingsSnapshot } from './settings.ts'
 import type { DesktopSftpApi } from './sftp.ts'
+import type { DesktopRemoteApi } from './remote-ops.ts'
 import type { ConnectionExport } from './connection-transfer.ts'
 
 export const SETTINGS_CHANNELS = { initial: 'settings:initial', save: 'settings:save', event: 'settings:event' } as const
@@ -59,5 +60,5 @@ export function publicErrorMessage(error: unknown, fallback: string): string {
 }
 
 declare global {
-  interface Window { novaSftp?: DesktopSftpApi; novaConnections?: DesktopTransferApi; novaLinks?: DesktopLinkApi; novaExit?: DesktopExitApi; novaClipboard?: DesktopClipboardApi; novaSettings?: DesktopSettingsApi; novaTerminal?: DesktopTerminalApi; novaWindow?: DesktopWindowApi; novaDirectories?: DesktopDirectoryApi; novaCredentials?: DesktopCredentialApi }
+  interface Window { novaRemote?: DesktopRemoteApi; novaSftp?: DesktopSftpApi; novaConnections?: DesktopTransferApi; novaLinks?: DesktopLinkApi; novaExit?: DesktopExitApi; novaClipboard?: DesktopClipboardApi; novaSettings?: DesktopSettingsApi; novaTerminal?: DesktopTerminalApi; novaWindow?: DesktopWindowApi; novaDirectories?: DesktopDirectoryApi; novaCredentials?: DesktopCredentialApi }
 }

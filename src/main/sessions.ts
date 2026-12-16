@@ -5,6 +5,12 @@ import { desktopMessage, sessionId } from './security.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/settings.ts'
 import type { InputMessage } from '../shared/terminal-input.ts'
 import { sftpEvent, sftpRequest, type SftpRequest, type SftpResult, type SftpProgress } from '../shared/sftp.ts'
+import { remoteEvent, remoteRequest, type RemoteRequest, type RemoteResult } from '../shared/remote-ops.ts'
+
+export type RemoteOperation =
+  | { operation: 'metrics' }
+  | { operation: 'processes' }
+  | { operation: 'signal'; pid: number; signal: 'TERM' | 'KILL' }
 
 export type SessionProcess = {
   postMessage: (message: unknown) => void
@@ -19,6 +25,7 @@ type Session = {
   inputs: Map<number, (accepted: boolean) => void>
   ssh?: boolean; ready?: boolean
   file?: { requestId: string; resolve: (result: SftpResult) => void; reject: (error: Error) => void }
+  remote?: { requestId: string; resolve: (result: RemoteResult) => void; reject: (error: Error) => void }
 }
 
 export function createDesktopSessions(spawn: () => SessionProcess, deliver: (owner: number, event: DesktopEvent) => void, resolveSsh?: (reference: SavedSshConnection) => SshOptions, preferences: () => Pick<Settings, 'maxSessions' | 'shell' | 'directory'> = () => DEFAULT_SETTINGS, progress: (owner: number, event: SftpProgress) => void = () => {}) {
@@ -34,6 +41,8 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
     clearTimeout(current.timer)
     current.file?.reject(new Error('SSH 会话已关闭，文件操作已取消。'))
     delete current.file
+    current.remote?.reject(new Error('SSH 会话已关闭，远端操作已取消。'))
+    delete current.remote
     for (const settle of current.inputs.values()) settle(false)
     current.inputs.clear()
     const worker = current.worker
@@ -106,6 +115,17 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
             file.reject(error)
           } else file.resolve(raw.result)
         }
+        return
+      }
+      if (remoteEvent(raw)) {
+        const pendingRemote = current.remote
+        if (!pendingRemote || pendingRemote.requestId !== raw.requestId) return
+        delete current.remote
+        if (raw.error || !raw.result) {
+          const error = new Error(raw.error ?? '远端操作响应无效。')
+          error.stack = error.message
+          pendingRemote.reject(error)
+        } else pendingRemote.resolve(raw.result)
         return
       }
       const message = validateServerMessage(raw)
@@ -194,6 +214,18 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
       if (current.file) {
         try { current.worker?.postMessage({ type: 'sftp-cancel' }) } catch { /* Worker already exited. */ }
       }
+    },
+    remote: (owner: number, id: unknown, operation: RemoteOperation): Promise<RemoteResult> => {
+      const current = owned(owner, id)
+      if (!current.ssh || !current.ready || !current.worker) throw new Error('远端监控与进程管理仅适用于已连接的 SSH 会话。')
+      if (current.remote) throw new Error('该会话正在执行其他远端请求，请稍候。')
+      const request: RemoteRequest = { ...operation, type: 'remote', requestId: randomUUID() }
+      if (!remoteRequest(request)) throw new Error('远端操作参数无效。')
+      return new Promise((resolve, reject) => {
+        current.remote = { requestId: request.requestId, resolve, reject }
+        try { current.worker?.postMessage(request) }
+        catch { delete current.remote; reject(new Error('SSH 会话进程不可用。')) }
+      })
     },
     close: (owner: number, id: unknown) => {
       if (sessionId(id) && !sessions.has(id)) return
