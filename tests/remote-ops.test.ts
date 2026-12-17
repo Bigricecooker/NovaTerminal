@@ -166,8 +166,8 @@ test('remote protocol validators enforce strict PID, signal, request, and respon
   const id = randomUUID()
   assert.ok(remoteRequest({ type: 'remote', requestId: id, operation: 'metrics' }))
   assert.ok(remoteRequest({ type: 'remote', requestId: id, operation: 'processes' }))
-  assert.ok(remoteRequest({ type: 'remote', requestId: id, operation: 'signal', pid: 42, signal: 'TERM' }))
-  assert.equal(remoteRequest({ type: 'remote', requestId: id, operation: 'signal', pid: 0, signal: 'TERM' }), false)
+  assert.ok(remoteRequest({ type: 'remote', requestId: id, operation: 'signal', reference: randomUUID(), pid: 42, signal: 'TERM' }))
+  assert.equal(remoteRequest({ type: 'remote', requestId: id, operation: 'signal', reference: randomUUID(), pid: 0, signal: 'TERM' }), false)
   assert.equal(remoteRequest({ type: 'remote', requestId: id, operation: 'exec' }), false)
   assert.ok(remoteEvent({ type: 'remote-result', requestId: id, result: { kind: 'signal', pid: 42, signal: 'KILL' } }))
   assert.equal(remoteEvent({ type: 'remote-result', requestId: id, result: { kind: 'signal', pid: -1, signal: 'KILL' } }), false)
@@ -188,7 +188,7 @@ test('main process enforces SSH readiness, ownership, single in-flight request, 
     assert.throws(() => sessions.remote(1, id, { operation: 'metrics' }), /已连接/)
     worker.emit('message', { type: 'ready', shell: 'ssh' })
     assert.throws(() => sessions.remote(2, id, { operation: 'metrics' }), /unavailable/)
-    assert.throws(() => sessions.remote(1, id, { operation: 'signal', pid: 0, signal: 'TERM' }), /参数无效/)
+    assert.throws(() => sessions.remote(1, id, { operation: 'signal', reference: randomUUID(), pid: 0, signal: 'TERM' }), /参数无效/)
     const pending = sessions.remote(1, id, { operation: 'metrics' })
     const rejected = assert.rejects(pending, /会话已关闭/)
     assert.throws(() => sessions.remote(1, id, { operation: 'processes' }), /其他远端请求/)
@@ -220,16 +220,21 @@ test('real SSH session collects metrics deltas, lists processes, signals PIDs sa
           : 'Inter-| Receive | Transmit\n face |bytes p e d f fr c m|bytes p\n  eth0: 202400 2 0 0 0 0 0 0 101200 2',
       })
     }
+    if (command.includes('for f in /proc/')) return '12345678-abcd-1234-1234-123456789abc\n1 1\n4200 9007199254740993\n4201 99\n999 98\n888 97\n777 96\n'
     if (command.includes('echo EXTENDED')) {
       return [
         'EXTENDED',
         '1 0 root 0.0 0.1 10240 Ss 1-00:00:00 /sbin/init',
+        '777 1 app 1.0 2.0 100 S 00:10:00 changed',
+        '888 1 app 1.0 2.0 100 S 00:10:00 exited',
+        '999 1 app 1.0 2.0 100 S 00:10:00 denied',
         '4200 1 app 25.0 2.0 131072 Rl 00:10:00 /usr/bin/node app.js',
       ].join('\n')
     }
-    if (command === 'kill -TERM -- 4200') return { stdout: '', code: 0 }
-    if (command === 'kill -KILL -- 999') return { stderr: 'kill: (999) - Operation not permitted\n', code: 1 }
-    if (command === 'kill -TERM -- 888') return { stderr: 'kill: (888) - No such process\n', code: 1 }
+    if (command.includes("kill -TERM 4200'")) return { stdout: '', code: 0 }
+    if (command.includes("kill -KILL 999'")) return { stderr: 'kill: (999) - Operation not permitted\n', code: 1 }
+    if (command.includes("kill -TERM 888'")) return { stderr: 'kill: (888) - No such process\n', code: 1 }
+    if (command.includes("kill -TERM 777'")) return { code: 125 }
     return { stderr: 'unexpected command', code: 1 }
   })
 
@@ -254,18 +259,24 @@ test('real SSH session collects metrics deltas, lists processes, signals PIDs sa
 
   const processes = await client.remote({ operation: 'processes' })
   assert.equal(processes.kind, 'processes')
-  assert.equal(processes.list.total, 2)
+  assert.equal(processes.list.total, 5)
+  const ref = (pid: number) => processes.list.processes.find(row => row.pid === pid)?.reference ?? ''
+  assert.equal(ref(1), '')
+  assert.throws(() => client.remote({ operation: 'signal', pid: 1, signal: 'TERM', reference: ref(4200) }), /参数无效/)
+  assert.throws(() => client.remote({ operation: 'signal', pid: 4201, signal: 'TERM', reference: ref(4200) }), /失效/)
+  await assert.rejects(client.remote({ operation: 'signal', pid: 777, signal: 'TERM', reference: ref(777) }), /已变化/)
   assert.equal(processes.list.processes[0]?.pid, 4200)
 
-  const signalled = await client.remote({ operation: 'signal', pid: 4200, signal: 'TERM' })
+  const signalled = await client.remote({ operation: 'signal', reference: ref(4200), pid: 4200, signal: 'TERM' })
   assert.deepEqual(signalled, { kind: 'signal', pid: 4200, signal: 'TERM' })
-  await assert.rejects(client.remote({ operation: 'signal', pid: 999, signal: 'KILL' }), /权限不足/)
-  await assert.rejects(client.remote({ operation: 'signal', pid: 888, signal: 'TERM' }), /已不存在/)
+  await assert.rejects(client.remote({ operation: 'signal', reference: ref(999), pid: 999, signal: 'KILL' }), /权限不足/)
+  await assert.rejects(client.remote({ operation: 'signal', reference: ref(888), pid: 888, signal: 'TERM' }), /已不存在/)
 
   // Disable exec channel on server: remote ops report clearly and interactive shell stays alive.
   remote.setExecHandler(undefined)
   await assert.rejects(client.remote({ operation: 'metrics' }), /未开启 SSH exec/)
   assert.ok(client.send({ type: 'input', data: 'shell-still-alive' }))
   await wait(() => client.output().includes('shell-still-alive'))
-  assert.ok(commands.includes('kill -TERM -- 4200'))
+  assert.equal(commands.filter(command => command.includes("kill -TERM 4200'") && command.includes('9007199254740993')).length, 1)
+  assert.throws(() => client.remote({ operation: 'signal', pid: 4200, signal: 'TERM', reference: ref(4200) }), /已连接|失效/)
 })

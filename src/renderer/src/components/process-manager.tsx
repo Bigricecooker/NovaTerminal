@@ -116,12 +116,14 @@ export function ProcessManager({ sessionId, label, active, connected, onClose }:
       // Wait for any in-flight poll so the single-request session limit is respected.
       if (inFlight.current) await inFlight.current
       if (!mounted.current) return
-      await api.signalProcess(sessionId, target.process.pid, target.signal)
+      if (!target.process.reference) throw new Error('无法确认进程身份，请刷新。')
+      await api.signalProcess(sessionId, target.process.pid, target.signal, target.process.reference)
       if (!mounted.current) return
-      setNotice(`已向进程 ${target.process.pid} 发送 SIG${target.signal}。`)
       await fetchProcesses()
+      setNotice(`已向进程 ${target.process.pid} 发送 SIG${target.signal}。请查看刷新后的进程状态。`)
     } catch (failure) {
       if (!mounted.current) return
+      await fetchProcesses()
       setError(failure instanceof Error ? failure.message : '发送进程终止信号失败。')
     } finally {
       if (mounted.current) setActing(false)
@@ -162,7 +164,7 @@ export function ProcessManager({ sessionId, label, active, connected, onClose }:
                 </p>
                 {confirmTarget && (
                   <div className="flex flex-col gap-1 rounded-md border bg-muted/50 p-2.5 font-mono text-xs text-foreground">
-                    <span>PID {confirmTarget.process.pid} · 用户 {confirmTarget.process.user}</span>
+                    <span>{label} · PID {confirmTarget.process.pid} · 用户 {confirmTarget.process.user}</span>
                     <span className="break-all text-muted-foreground">{confirmTarget.process.command}</span>
                   </div>
                 )}
@@ -289,7 +291,7 @@ export function ProcessManager({ sessionId, label, active, connected, onClose }:
         ) : (
           <ul className="flex flex-col divide-y">
             {visibleProcesses.map((proc) => {
-              const protectedPid = proc.pid === 1
+              const protectedPid = proc.pid === 1 || !proc.reference
               return (
                 <li key={proc.pid} className="flex flex-col gap-1 px-3 py-2 hover:bg-muted/40">
                   <div className="flex items-center justify-between gap-2">
@@ -310,7 +312,7 @@ export function ProcessManager({ sessionId, label, active, connected, onClose }:
                         size="icon-xs"
                         variant="ghost"
                         aria-label={`结束进程 ${proc.pid}`}
-                        title={protectedPid ? 'PID 1 受保护，不可直接结束' : `结束进程 ${proc.pid} (SIGTERM)`}
+                        title={protectedPid ? '系统进程或无法确认身份，仅可查看' : `结束进程 ${proc.pid} (SIGTERM)`}
                         disabled={!connected || acting || protectedPid}
                         onClick={() => setConfirmTarget({ process: proc, signal: 'TERM' })}
                       >
@@ -320,7 +322,7 @@ export function ProcessManager({ sessionId, label, active, connected, onClose }:
                         size="icon-xs"
                         variant="ghost"
                         aria-label={`强制结束进程 ${proc.pid}`}
-                        title={protectedPid ? 'PID 1 受保护，不可直接结束' : `强制结束进程 ${proc.pid} (SIGKILL)`}
+                        title={protectedPid ? '系统进程或无法确认身份，仅可查看' : `强制结束进程 ${proc.pid} (SIGKILL)`}
                         disabled={!connected || acting || protectedPid}
                         onClick={() => setConfirmTarget({ process: proc, signal: 'KILL' })}
                       >
@@ -328,7 +330,9 @@ export function ProcessManager({ sessionId, label, active, connected, onClose }:
                       </Button>
                     </div>
                   </div>
-                  <p className="truncate font-mono text-xs text-muted-foreground" title={proc.command}>{proc.command}</p>
+                  <details><summary className="cursor-pointer truncate font-mono text-xs text-muted-foreground" title={proc.command}>{proc.command}</summary>
+                    <p className="break-all py-1 text-xs">父进程 {proc.ppid} · 已运行 {proc.elapsed || '—'} · 内存 {proc.memoryPercent ?? '—'}%{protectedPid ? ' · 只读' : ''}</p>
+                  </details>
                 </li>
               )
             })}

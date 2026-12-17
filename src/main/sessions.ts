@@ -12,7 +12,7 @@ import { remoteEvent, remoteRequest, type MonitorEvent, type RemoteRequest, type
 export type RemoteOperation =
   | { operation: 'metrics' }
   | { operation: 'processes' }
-  | { operation: 'signal'; pid: number; signal: 'TERM' | 'KILL' }
+  | { operation: 'signal'; reference: string; pid: number; signal: 'TERM' | 'KILL' }
 
 export type SessionProcess = {
   postMessage: (message: unknown) => void
@@ -28,6 +28,7 @@ type Session = {
   saved?: SavedSshConnection; version?: string
   ssh?: boolean; ready?: boolean
   files?: ReturnType<typeof createFileRouter>; pin?: HostIdentity
+  refs?: Map<string, number>; expires?: number
   monitor?: { subscription: string; requestId: string; emit: (event: MonitorEvent) => void }
   remote?: { requestId: string; resolve: (result: RemoteResult) => void; reject: (error: Error) => void }
 }
@@ -139,7 +140,14 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
           const error = new Error(raw.error ?? '远端操作响应无效。')
           error.stack = error.message
           pendingRemote.reject(error)
-        } else pendingRemote.resolve(raw.result)
+        } else {
+          if (raw.result.kind === 'processes') {
+            current.refs = new Map()
+            current.expires = Date.now() + 30000
+            for (const row of raw.result.list.processes) if (row.reference && row.pid > 1) current.refs.set(row.reference, row.pid)
+          }
+          pendingRemote.resolve(raw.result)
+        }
         return
       }
       const message = validateServerMessage(raw)
@@ -261,6 +269,12 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
       if (current.remote) throw new Error('该会话正在执行其他远端请求，请稍候。')
       const request: RemoteRequest = { ...operation, type: 'remote', requestId: randomUUID() }
       if (!remoteRequest(request)) throw new Error('远端操作参数无效。')
+      if (operation.operation === 'signal') {
+        if (!current.expires || Date.now() >= current.expires || current.refs?.get(operation.reference) !== operation.pid) {
+          throw new Error('进程记录已失效，请刷新后重新选择。')
+        }
+        current.refs.delete(operation.reference)
+      }
       return new Promise((resolve, reject) => {
         current.remote = { requestId: request.requestId, resolve, reject }
         try { current.worker?.postMessage(request) }

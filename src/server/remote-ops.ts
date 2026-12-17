@@ -1,3 +1,4 @@
+import { PROCESS_IDENTITIES, processReferences } from './process-identity.ts'
 import { startStream } from './monitoring/stream.ts'
 import type { Client } from 'ssh2'
 import {
@@ -41,6 +42,7 @@ function mapSignalError(stderr: string): string {
 }
 
 export function createRemoteOperations(client: Client, send: (event: RemoteEvent) => void) {
+  const references = processReferences()
   let monitor: { id: string; close: () => void } | undefined
   let closed = false
   let active: ActiveExec | undefined
@@ -92,34 +94,50 @@ export function createRemoteOperations(client: Client, send: (event: RemoteEvent
     }
 
     if (req.operation === 'processes') {
-      const current = runBoundedExec(client, PROCESSES_COMMAND, { timeoutMs: EXEC_TIMEOUT_MS, maxStdoutBytes: MAX_PROCESSES_BYTES })
-      active = current
-      void current.promise.then((outcome) => {
-        if (active === current) active = undefined
+      const execute = (command: string) => {
+        active = runBoundedExec(client, command, { timeoutMs: EXEC_TIMEOUT_MS, maxStdoutBytes: MAX_PROCESSES_BYTES })
+        return active.promise
+      }
+      const snapshot = async () => {
+        const before = await execute(PROCESS_IDENTITIES)
+        if (closed) return
+        const outcome = await execute(PROCESSES_COMMAND)
         if (closed) return
         if (!outcome.ok) { send({ type: 'remote-result', requestId: req.requestId, error: mapExecFailure(outcome.reason) }); return }
-        if (outcome.exitCode === 127) {
-          send({ type: 'remote-result', requestId: req.requestId, error: '远端系统缺少 ps 命令，无法获取进程列表。' })
+        if (outcome.exitCode !== 0) {
+          send({ type: 'remote-result', requestId: req.requestId, error: '远端系统无法读取 ps 进程列表。' })
           return
         }
         const list = parseProcessOutput(outcome.stdout, Date.now())
+        if (before.ok && before.exitCode === 0) {
+          const after = await execute(PROCESS_IDENTITIES)
+          if (closed) return
+          if (after.ok && after.exitCode === 0) references.attach(list, before.stdout, after.stdout)
+        }
         send({ type: 'remote-result', requestId: req.requestId, result: { kind: 'processes', list } })
-      })
+      }
+      void snapshot().finally(() => { active = undefined })
       return
     }
 
-    if (!validPid(req.pid) || !validSignal(req.signal)) {
-      send({ type: 'remote-result', requestId: req.requestId, error: '进程号或信号参数无效。' })
+    const command = validPid(req.pid) && validSignal(req.signal) && references.take(req.reference, req.pid, req.signal)
+    if (!command) {
+      send({ type: 'remote-result', requestId: req.requestId, error: '进程记录已过期，请刷新后重新选择。' })
       return
     }
-    // Fixed non-interpolated command using validated integer PID and literal signal name.
-    const command = req.signal === 'KILL' ? `kill -KILL -- ${req.pid}` : `kill -TERM -- ${req.pid}`
     const current = runBoundedExec(client, command, { timeoutMs: EXEC_TIMEOUT_MS, maxStdoutBytes: 2_048 })
     active = current
     void current.promise.then((outcome) => {
       if (active === current) active = undefined
       if (closed) return
-      if (!outcome.ok) { send({ type: 'remote-result', requestId: req.requestId, error: mapExecFailure(outcome.reason) }); return }
+      if (!outcome.ok || outcome.exitCode < 0) {
+        send({ type: 'remote-result', requestId: req.requestId, error: '信号发送结果不明，请刷新核对，不会自动重发。' })
+        return
+      }
+      if (outcome.exitCode === 125) {
+        send({ type: 'remote-result', requestId: req.requestId, error: '目标进程已变化或无法验证，请刷新后重新选择。' })
+        return
+      }
       if (outcome.exitCode !== 0) {
         send({ type: 'remote-result', requestId: req.requestId, error: mapSignalError(outcome.stderr) })
         return

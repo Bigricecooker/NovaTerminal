@@ -52,6 +52,7 @@ export type RemoteMetrics = {
 }
 
 export type RemoteProcess = {
+  reference?: string
   pid: number
   ppid: number
   user: string
@@ -80,7 +81,7 @@ export type RemoteRequest =
   | { type: 'remote'; requestId: string; operation: 'stop' }
   | { type: 'remote'; requestId: string; operation: 'metrics' }
   | { type: 'remote'; requestId: string; operation: 'processes' }
-  | { type: 'remote'; requestId: string; operation: 'signal'; pid: number; signal: ProcessSignal }
+  | { type: 'remote'; requestId: string; operation: 'signal'; reference: string; pid: number; signal: ProcessSignal }
 
 export type RemoteEvent = {
   type: 'remote-result'
@@ -96,7 +97,7 @@ export type DesktopRemoteApi = {
   onMetrics: (receive: (event: MonitorEvent) => void) => () => void
   metrics: (id: string) => Promise<RemoteMetrics>
   processes: (id: string) => Promise<RemoteProcessList>
-  signalProcess: (id: string, pid: number, signal: ProcessSignal) => Promise<void>
+  signalProcess: (id: string, pid: number, signal: ProcessSignal, reference: string) => Promise<void>
 }
 
 export type CpuSample = { total: number; idle: number }
@@ -132,6 +133,10 @@ export function validPid(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= MAX_PID
 }
 
+export function validReference(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value)
+}
+
 export function validSignal(value: unknown): value is ProcessSignal {
   return value === 'TERM' || value === 'KILL'
 }
@@ -141,7 +146,7 @@ export function remoteRequest(value: unknown): value is RemoteRequest {
   if (value.operation === 'monitor') return typeof value.interval === 'number' && [3000, 5000, 10000].includes(value.interval)
   if (value.operation === 'stop') return true
   if (value.operation === 'metrics' || value.operation === 'processes') return true
-  return value.operation === 'signal' && validPid(value.pid) && validSignal(value.signal)
+  return value.operation === 'signal' && validReference(value.reference) && validPid(value.pid) && value.pid > 1 && validSignal(value.signal)
 }
 
 function validDisk(value: unknown): value is DiskMetric {
@@ -177,7 +182,7 @@ function validMetrics(value: unknown): value is RemoteMetrics {
 
 function validProcess(value: unknown): value is RemoteProcess {
   return record(value)
-    && validPid(value.pid)
+    && validPid(value.pid) && (value.reference === undefined || validReference(value.reference))
     && nonNegativeInt(value.ppid) && value.ppid <= MAX_PID
     && boundedText(value.user, 64)
     && (value.cpuPercent === null || (finiteNumber(value.cpuPercent) && value.cpuPercent >= 0))

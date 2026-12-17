@@ -53,6 +53,7 @@ app.once('browser-window-created', (_event, window) => {
             ].join('\n'),
           ].join('\n')
         }
+        if (command.includes('for f in /proc/')) return '12345678-abcd-1234-1234-123456789abc\n1 1\n4200 9007199254740993\n4201 99\n999 98\n888 97\n777 96\n'
         if (command.includes('echo EXTENDED')) {
           const rows = ['EXTENDED']
           if (alivePids.has(1)) rows.push('1 0 root 0.0 0.1 10240 Ss 1-00:00:00 /sbin/init')
@@ -60,11 +61,11 @@ app.once('browser-window-created', (_event, window) => {
           if (alivePids.has(4201)) rows.push('4201 1 root 4.2 5.8 524288 S 00:03:00 /usr/bin/python3 api.py')
           return rows.join('\n')
         }
-        if (command === 'kill -TERM -- 4200') {
+        if (command.includes("kill -TERM 4200'")) {
           alivePids.delete(4200)
           return { stdout: '', code: 0 }
         }
-        if (command === 'kill -KILL -- 4201') {
+        if (command.includes("kill -KILL 4201'")) {
           return { stderr: 'kill: (4201) - Operation not permitted\n', code: 1 }
         }
         return { stderr: 'unexpected command', code: 1 }

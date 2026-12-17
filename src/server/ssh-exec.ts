@@ -47,9 +47,9 @@ export function runBoundedExec(client: Client, command: string, options: Bounded
         let stdoutBytes = 0
         let stderrBytes = 0
         let overflow = false
-        let exitCode = 0
+        let exitCode = -1
 
-        channel.on('exit', (code: number | null) => { exitCode = code ?? 1 })
+        channel.on('exit', (code: number | null) => { exitCode = code ?? -1 })
         channel.on('data', (chunk: Buffer) => {
           stdoutBytes += chunk.length
           if (stdoutBytes > options.maxStdoutBytes) {

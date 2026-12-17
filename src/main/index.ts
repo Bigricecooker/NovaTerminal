@@ -20,7 +20,7 @@ import { createExitCoordinator } from './exit-coordinator.ts'
 import { MAX_TRANSFER_BYTES, exportConnections, parseConnectionImport } from '../shared/connection-transfer.ts'
 import { MAX_ASSET_DOCUMENT_UNITS, parseAssetDocument } from '../shared/assets.ts'
 import { SFTP_CHANNELS, remotePath, remoteName } from '../shared/sftp.ts'
-import { REMOTE_CHANNELS, validPid, validSignal } from '../shared/remote-ops.ts'
+import { REMOTE_CHANNELS, validPid, validReference, validSignal } from '../shared/remote-ops.ts'
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
 app.setName('NovaTerminal')
@@ -309,10 +309,10 @@ if (primaryInstance) void app.whenReady().then(async () => {
     if (result.kind !== 'processes') throw new Error('远端进程数据无效。')
     return result.list
   })
-  ipcMain.handle(REMOTE_CHANNELS.signal, async (event, id: unknown, pid: unknown, signal: unknown) => {
+  ipcMain.handle(REMOTE_CHANNELS.signal, async (event, id: unknown, pid: unknown, signal: unknown, reference: unknown) => {
     const owner = authorize(event)
-    if (!validPid(pid) || !validSignal(signal)) throw new Error('进程号或信号参数无效。')
-    const result = await sessions.remote(owner, id, { operation: 'signal', pid, signal })
+    if (!validPid(pid) || pid <= 1 || !validReference(reference) || !validSignal(signal)) throw new Error('进程号或信号参数无效。')
+    const result = await sessions.remote(owner, id, { operation: 'signal', pid, signal, reference })
     if (result.kind !== 'signal') throw new Error('进程终止响应无效。')
   })
   for (const operation of ['upload', 'download'] as const) ipcMain.handle(SFTP_CHANNELS[operation], async (event, id: unknown, path: unknown) => {
