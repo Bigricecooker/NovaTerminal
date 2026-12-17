@@ -16,6 +16,7 @@ export async function sftpFixture() {
   let extraNames: string[] = []
   type ExecReply = string | { stdout?: string; stderr?: string; code?: number }
   let execHandler: ((command: string) => Promise<ExecReply> | ExecReply) | undefined
+  let streamExec: ((command: string, stream: ServerChannel) => void) | undefined
   let execCount = 0
   let authentications = 0
   let channels = 0
@@ -38,6 +39,7 @@ export async function sftpFixture() {
         shell.on('data', (data: Buffer) => shell.write(data))
       })
       session.on('exec', (acceptExec, rejectExec, info) => {
+        if (streamExec) { execCount++; streamExec(info.command, acceptExec()); return }
         if (!execHandler) { rejectExec(); return }
         execCount++
         const handler = execHandler
@@ -151,6 +153,7 @@ export async function sftpFixture() {
   return {
     port: address.port, files, shells,
     authCount: () => authentications, channelCount: () => channels, execCount: () => execCount,
+    setExecStream: (handler: (command: string, stream: ServerChannel) => void) => { streamExec = handler },
     setExecHandler: (handler?: (command: string) => Promise<ExecReply> | ExecReply) => { execHandler = handler },
     holdNextDirectory: (gate: Promise<void>) => { nextDirectoryGate = gate },
     holdNextFileClose: (gate: Promise<void>) => { nextFileCloseGate = gate },

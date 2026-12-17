@@ -10,7 +10,7 @@ import { Separator } from '@/components/ui/separator'
 import { formatFileSize } from '@shared/sftp'
 import { formatDuration, formatRate, type RemoteMetrics } from '@shared/remote-ops'
 
-const HISTORY_LIMIT = 20
+const HISTORY_LIMIT = 201
 const INTERVAL_OPTIONS = [
   { label: '3 秒', value: 3_000 },
   { label: '5 秒', value: 5_000 },
@@ -18,21 +18,22 @@ const INTERVAL_OPTIONS = [
   { label: '手动', value: 0 },
 ] as const
 
-function CpuSparkline({ values }: { values: number[] }) {
+function CpuSparkline({ values }: { values: (number | null)[] }) {
   if (values.length < 2) return null
   const width = 240
   const height = 44
   const step = width / (HISTORY_LIMIT - 1)
   const start = HISTORY_LIMIT - values.length
   const points = values.map((value, index) => {
+    if (value === null) return null
     const x = Math.round((start + index) * step * 10) / 10
     const y = Math.round((height - (Math.min(100, Math.max(0, value)) / 100) * (height - 6) - 3) * 10) / 10
-    return `${x},${y}`
+    return `${index && values[index - 1] !== null ? 'L' : 'M'}${x},${y}`
   })
   return (
     <svg viewBox={`0 0 ${width} ${height}`} className="h-11 w-full overflow-visible" aria-hidden="true">
       <line x1="0" y1={height - 1} x2={width} y2={height - 1} className="stroke-border" strokeWidth="1" />
-      <polyline fill="none" className="stroke-primary" strokeWidth="1.75" strokeLinejoin="round" strokeLinecap="round" points={points.join(' ')} />
+      <path fill="none" className="stroke-primary" strokeWidth="1.75" strokeLinejoin="round" strokeLinecap="round" d={points.join(' ')} />
     </svg>
   )
 }
@@ -41,7 +42,7 @@ export function RemoteMonitor({ sessionId, label, active, connected, onClose }: 
   sessionId: string; label: string; active: boolean; connected: boolean; onClose: () => void
 }) {
   const [metrics, setMetrics] = useState<RemoteMetrics | null>(null)
-  const [cpuHistory, setCpuHistory] = useState<number[]>([])
+  const [cpuHistory, setCpuHistory] = useState<(number | null)[]>([])
   const [intervalMs, setIntervalMs] = useState<number>(3_000)
   const [paused, setPaused] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -60,6 +61,15 @@ export function RemoteMonitor({ sessionId, label, active, connected, onClose }: 
     }
   }, [])
 
+  const accept = useCallback((next: RemoteMetrics) => {
+    hasMetrics.current = true
+    setMetrics(next)
+    setError('')
+    setUnsupported(false)
+    const limit = Math.min(HISTORY_LIMIT, 1 + Math.floor(600000 / (intervalMs || 3000)))
+    setCpuHistory(history => [...history.slice(1 - limit), next.cpuPercent])
+  }, [intervalMs])
+
   const fetchMetrics = useCallback(async (): Promise<RemoteMetrics | null> => {
     const api = window.novaRemote
     if (!api || inFlight.current) return null
@@ -68,14 +78,7 @@ export function RemoteMonitor({ sessionId, label, active, connected, onClose }: 
     try {
       const next = await api.metrics(sessionId)
       if (!mounted.current) return null
-      hasMetrics.current = true
-      setMetrics(next)
-      setError('')
-      setUnsupported(false)
-      if (next.cpuPercent !== null) {
-        const value = next.cpuPercent
-        setCpuHistory((current) => [...current.slice(-(HISTORY_LIMIT - 1)), value])
-      }
+      accept(next)
       return next
     } catch (failure) {
       if (!mounted.current) return null
@@ -87,7 +90,7 @@ export function RemoteMonitor({ sessionId, label, active, connected, onClose }: 
       inFlight.current = false
       if (mounted.current) setLoading(false)
     }
-  }, [sessionId])
+  }, [sessionId, accept])
 
   useEffect(() => {
     mounted.current = true
@@ -113,10 +116,29 @@ export function RemoteMonitor({ sessionId, label, active, connected, onClose }: 
       }
       schedule(intervalMs)
     }
-    if (!hasMetrics.current) void run(true)
-    else schedule(intervalMs)
-    return () => { cancelled = true; clearTimer() }
-  }, [active, connected, paused, intervalMs, unsupported, fetchMetrics, clearTimer])
+    const api = window.novaRemote
+    if (!api || paused) return
+    if (!intervalMs) {
+      if (!hasMetrics.current) void run(true)
+      return () => { cancelled = true; clearTimer() }
+    }
+    const subscription = crypto.randomUUID()
+    const unsubscribe = api.onMetrics(event => {
+      if (cancelled || event.id !== sessionId || event.subscription !== subscription) return
+      if (event.metrics) accept(event.metrics)
+      else if (event.error === 'snapshot') void run(true)
+      else if (event.error) { setError(event.error); setUnsupported(true) }
+    })
+    void api.startMonitor(sessionId, subscription, intervalMs).catch(() => {
+      if (!cancelled) setError('无法启动监控。')
+    })
+    return () => {
+      cancelled = true
+      clearTimer()
+      unsubscribe()
+      void api.stopMonitor(sessionId, subscription).catch(() => {})
+    }
+  }, [active, connected, paused, intervalMs, unsupported, fetchMetrics, clearTimer, sessionId, accept])
 
   const memPercent = metrics?.memory && metrics.memory.totalBytes > 0
     ? Math.round((metrics.memory.usedBytes / metrics.memory.totalBytes) * 1000) / 10

@@ -1,3 +1,4 @@
+import { startStream } from './monitoring/stream.ts'
 import type { Client } from 'ssh2'
 import {
   METRICS_SECTION_PREFIX,
@@ -40,12 +41,14 @@ function mapSignalError(stderr: string): string {
 }
 
 export function createRemoteOperations(client: Client, send: (event: RemoteEvent) => void) {
+  let monitor: { id: string; close: () => void } | undefined
   let closed = false
   let active: ActiveExec | undefined
   let previousSample: MetricsSampleState | undefined
 
   const close = () => {
     closed = true
+    monitor?.close()
     previousSample = undefined
     active?.cancel()
     active = undefined
@@ -54,6 +57,19 @@ export function createRemoteOperations(client: Client, send: (event: RemoteEvent
   const request = (req: RemoteRequest) => {
     if (closed) {
       send({ type: 'remote-result', requestId: req.requestId, error: 'SSH 会话已关闭。' })
+      return
+    }
+    if (req.operation === 'stop') {
+      if (monitor?.id === req.requestId) { monitor.close(); monitor = undefined; previousSample = undefined }
+      return
+    }
+    if (req.operation === 'monitor') {
+      monitor?.close()
+      previousSample = undefined
+      const requestId = req.requestId
+      monitor = { id: requestId, close: startStream(client, req.interval,
+        metrics => send({ type: 'remote-result', requestId, result: { kind: 'metrics', metrics } }),
+        error => send({ type: 'remote-result', requestId, error })) }
       return
     }
     if (active) {

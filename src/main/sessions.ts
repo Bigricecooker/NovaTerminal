@@ -7,7 +7,7 @@ import { desktopMessage, sessionId } from './security.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/settings.ts'
 import type { InputMessage } from '../shared/terminal-input.ts'
 import { sftpEvent, type SftpRequest, type SftpResult, type Checkpoint, type SftpProgress } from '../shared/sftp.ts'
-import { remoteEvent, remoteRequest, type RemoteRequest, type RemoteResult } from '../shared/remote-ops.ts'
+import { remoteEvent, remoteRequest, type MonitorEvent, type RemoteRequest, type RemoteResult } from '../shared/remote-ops.ts'
 
 export type RemoteOperation =
   | { operation: 'metrics' }
@@ -28,6 +28,7 @@ type Session = {
   saved?: SavedSshConnection; version?: string
   ssh?: boolean; ready?: boolean
   files?: ReturnType<typeof createFileRouter>; pin?: HostIdentity
+  monitor?: { subscription: string; requestId: string; emit: (event: MonitorEvent) => void }
   remote?: { requestId: string; resolve: (result: RemoteResult) => void; reject: (error: Error) => void }
 }
 
@@ -125,6 +126,12 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
       }
       if (sftpEvent(raw)) { current.files?.receive(worker, raw); return }
       if (remoteEvent(raw)) {
+        const monitor = current.monitor
+        if (monitor && raw.requestId === monitor.requestId) {
+          if (raw.result?.kind === 'metrics') monitor.emit({ id, subscription: monitor.subscription, metrics: raw.result.metrics })
+          else if (raw.error) monitor.emit({ id, subscription: monitor.subscription, error: raw.error })
+          return
+        }
         const pendingRemote = current.remote
         if (!pendingRemote || pendingRemote.requestId !== raw.requestId) return
         delete current.remote
@@ -232,6 +239,21 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
       background.set(id, current)
       close(id)
       return true
+    },
+    monitor(owner: number, id: unknown, subscription: unknown, interval: unknown, emit: (event: MonitorEvent) => void) {
+      const current = owned(owner, id)
+      if (!current.ssh || !current.ready || !current.worker || !sessionId(subscription)) throw new Error('监控会话不可用。')
+      if (interval === null) {
+        if (current.monitor?.subscription === subscription) {
+          current.worker.postMessage({ type: 'remote', operation: 'stop', requestId: current.monitor.requestId })
+          delete current.monitor
+        }
+        return
+      }
+      const request = { type: 'remote', operation: 'monitor', requestId: randomUUID(), interval }
+      if (!remoteRequest(request)) throw new Error('监控周期无效。')
+      current.monitor = { subscription, requestId: request.requestId, emit }
+      current.worker.postMessage(request)
     },
     remote: (owner: number, id: unknown, operation: RemoteOperation): Promise<RemoteResult> => {
       const current = owned(owner, id)

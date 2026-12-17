@@ -1,6 +1,7 @@
 import { formatFileSize } from './sftp.ts'
 
 export const REMOTE_CHANNELS = {
+  start: 'remote:start-monitor', stop: 'remote:stop-monitor', sample: 'remote:sample',
   metrics: 'remote:metrics',
   processes: 'remote:processes',
   signal: 'remote:signal',
@@ -75,6 +76,8 @@ export type RemoteResult =
   | { kind: 'signal'; pid: number; signal: ProcessSignal }
 
 export type RemoteRequest =
+  | { type: 'remote'; requestId: string; operation: 'monitor'; interval: number }
+  | { type: 'remote'; requestId: string; operation: 'stop' }
   | { type: 'remote'; requestId: string; operation: 'metrics' }
   | { type: 'remote'; requestId: string; operation: 'processes' }
   | { type: 'remote'; requestId: string; operation: 'signal'; pid: number; signal: ProcessSignal }
@@ -86,7 +89,11 @@ export type RemoteEvent = {
   error?: string
 }
 
+export type MonitorEvent = { id: string; subscription: string; metrics?: RemoteMetrics; error?: string }
 export type DesktopRemoteApi = {
+  startMonitor: (id: string, subscription: string, interval: number) => Promise<void>
+  stopMonitor: (id: string, subscription: string) => Promise<void>
+  onMetrics: (receive: (event: MonitorEvent) => void) => () => void
   metrics: (id: string) => Promise<RemoteMetrics>
   processes: (id: string) => Promise<RemoteProcessList>
   signalProcess: (id: string, pid: number, signal: ProcessSignal) => Promise<void>
@@ -131,6 +138,8 @@ export function validSignal(value: unknown): value is ProcessSignal {
 
 export function remoteRequest(value: unknown): value is RemoteRequest {
   if (!record(value) || value.type !== 'remote' || typeof value.requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(value.requestId)) return false
+  if (value.operation === 'monitor') return typeof value.interval === 'number' && [3000, 5000, 10000].includes(value.interval)
+  if (value.operation === 'stop') return true
   if (value.operation === 'metrics' || value.operation === 'processes') return true
   return value.operation === 'signal' && validPid(value.pid) && validSignal(value.signal)
 }

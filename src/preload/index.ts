@@ -11,7 +11,7 @@ import { EXIT_CHANNELS, type DesktopExitApi } from '../shared/desktop-api.ts'
 import { LINK_CHANNEL, type DesktopLinkApi } from '../shared/desktop-api.ts'
 import { TRANSFER_CHANNELS, type DesktopTransferApi } from '../shared/desktop-api.ts'
 import { SFTP_CHANNELS, remotePath, type DesktopSftpApi, type SftpProgress } from '../shared/sftp.ts'
-import { REMOTE_CHANNELS, validPid, validSignal, type DesktopRemoteApi } from '../shared/remote-ops.ts'
+import { REMOTE_CHANNELS, validPid, validSignal, type MonitorEvent, type DesktopRemoteApi } from '../shared/remote-ops.ts'
 
 function publicFailure(error: unknown, fallback: string): never {
   throw new Error(publicErrorMessage(error, fallback))
@@ -52,6 +52,13 @@ const sftpApi: DesktopSftpApi = {
 contextBridge.exposeInMainWorld('novaSftp', sftpApi)
 
 const remoteApi: DesktopRemoteApi = {
+  startMonitor: (id, subscription, interval) => ipcRenderer.invoke(REMOTE_CHANNELS.start, id, subscription, interval),
+  stopMonitor: (id, subscription) => ipcRenderer.invoke(REMOTE_CHANNELS.stop, id, subscription),
+  onMetrics: receive => {
+    const handler = (_event: IpcRendererEvent, event: MonitorEvent) => receive(event)
+    ipcRenderer.on(REMOTE_CHANNELS.sample, handler)
+    return () => { ipcRenderer.removeListener(REMOTE_CHANNELS.sample, handler) }
+  },
   metrics: (id) => ipcRenderer.invoke(REMOTE_CHANNELS.metrics, id).catch((error: unknown) => publicFailure(error, '无法获取远端系统监控数据。')),
   processes: (id) => ipcRenderer.invoke(REMOTE_CHANNELS.processes, id).catch((error: unknown) => publicFailure(error, '无法获取远端进程列表。')),
   signalProcess: (id, pid, signal) => validPid(pid) && validSignal(signal)

@@ -29,6 +29,7 @@ app.once('browser-window-created', (_event, window) => {
       let metricsCalls = 0
       const alivePids = new Set([1, 4200, 4201])
       remote.setExecHandler((command) => {
+        if (command.includes('NOVA_BEGIN')) return { code: 125 }
         if (command.includes('__NOVA_SECTION__:')) {
           metricsCalls += 1
           const p = '__NOVA_SECTION__:'

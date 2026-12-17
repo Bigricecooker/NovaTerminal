@@ -288,6 +288,17 @@ if (primaryInstance) void app.whenReady().then(async () => {
     return sessions.sftp(owner, id, { operation: 'list', path })
   })
   ipcMain.handle(SFTP_CHANNELS.cancel, (event, id: unknown) => sessions.cancelSftp(authorize(event), id, undefined, true))
+  ipcMain.handle(REMOTE_CHANNELS.start, (event, id: unknown, subscription: unknown, interval: unknown) => {
+    const owner = authorize(event)
+    sessions.monitor(owner, id, subscription, interval, data => {
+      if (window && !window.isDestroyed() && !window.webContents.isDestroyed() && window.webContents.id === owner) {
+        window.webContents.send(REMOTE_CHANNELS.sample, data)
+      }
+    })
+  })
+  ipcMain.handle(REMOTE_CHANNELS.stop, (event, id: unknown, subscription: unknown) => {
+    sessions.monitor(authorize(event), id, subscription, null, () => {})
+  })
   ipcMain.handle(REMOTE_CHANNELS.metrics, async (event, id: unknown) => {
     const result = await sessions.remote(authorize(event), id, { operation: 'metrics' })
     if (result.kind !== 'metrics') throw new Error('远端监控数据无效。')
