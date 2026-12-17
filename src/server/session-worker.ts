@@ -1,8 +1,9 @@
+import type { FileAuthRequest } from './ssh/file-connection.ts'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { statSync } from 'node:fs'
 import { spawn, type IPty, type IDisposable } from 'node-pty'
-import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, validateClientMessage, type ServerMessage } from '../shared/terminal-protocol.ts'
+import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, validateClientMessage, parseSshOptions, type ServerMessage } from '../shared/terminal-protocol.ts'
 
 import { createKnownHosts, type KnownHosts } from './known-hosts.ts'
 import { createSshSession, type SshSession } from './ssh-session.ts'
@@ -13,7 +14,7 @@ import { validateInputBatch, type InputResult } from '../shared/terminal-input.t
 import { createPtyInput } from './pty-input.ts'
 
 export type WorkerTransport = {
-  send: (message: ServerMessage | SftpEvent | RemoteEvent | InputResult, callback: (error: Error | null) => void) => void
+  send: (message: ServerMessage | FileAuthRequest | SftpEvent | RemoteEvent | InputResult, callback: (error: Error | null) => void) => void
   onMessage: (callback: (message: unknown) => void) => void
   onDisconnect: (callback: () => void) => void
 }
@@ -29,7 +30,7 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
   let ending = false
   let lastAck = Date.now()
 
-  function send(message: ServerMessage | SftpEvent | RemoteEvent | InputResult, callback?: () => void) {
+  function send(message: ServerMessage | FileAuthRequest | SftpEvent | RemoteEvent | InputResult, callback?: () => void) {
     transport.send(message, (error) => {
       if (error) shutdown()
       else callback?.()
@@ -64,6 +65,13 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
     if (finished) return
     if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'close') { shutdown(); return }
     if (ending) return
+    if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'file-auth-result') {
+      if ('requestId' in raw && typeof raw.requestId === 'string') {
+        ssh?.authorizeFile(raw.requestId, 'ssh' in raw ? parseSshOptions(raw.ssh) : null,
+          'error' in raw && typeof raw.error === 'string' ? raw.error : undefined)
+      }
+      return
+    }
     if (sftpRequest(raw)) {
       if (ssh) ssh.sftp(raw)
       else send({ type: 'sftp-result', requestId: raw.requestId, error: '文件传输仅适用于已连接的 SSH 会话。' })

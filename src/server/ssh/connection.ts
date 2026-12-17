@@ -7,8 +7,9 @@ export type HostIdentity = { algorithm: string; fingerprint: string }
 
 export function connectSsh(
   client: Client, options: SshOptions, knownHosts: KnownHosts,
-  send: (message: ServerMessage) => void, fail: (message: string) => void,
+  send: (message: ServerMessage) => void, fail: (message: string, reason?: 'handshake-timeout') => void,
   ready: (identity: HostIdentity, reusable: boolean) => void,
+  pin?: HostIdentity,
 ) {
   const { host, port, username } = options
   let identity: HostIdentity | undefined
@@ -28,6 +29,10 @@ export function connectSsh(
       const algorithm = hostKeyAlgorithm(key)
       if (!algorithm) { fail('服务器主机密钥格式无效，连接已阻止。'); return }
       const fingerprint = `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`
+      if (pin && (pin.algorithm !== algorithm || pin.fingerprint !== fingerprint)) {
+        fail('文件连接与终端主机身份不一致，已阻止连接。')
+        return
+      }
       const trusted = () => {
         identity = { algorithm, fingerprint }
         if (!started) phaseTimer = setTimeout(() => fail('SSH 认证或打开终端超时，请检查服务器状态。'), SSH_HANDSHAKE_TIMEOUT)
@@ -40,17 +45,18 @@ export function connectSsh(
           fail(`SSH 主机指纹已变化，连接已阻止。已记录：${previous}；当前：${fingerprint}。请联系服务器管理员核实。`)
           return
         }
+        if (pin) { fail('文件连接无法确认原主机信任记录。'); return }
         verification = { algorithm, fingerprint, done: trusted }
         send({ type: 'host-key', host, port, fingerprint })
       }).catch(() => fail('无法读取 SSH 主机指纹记录，连接已阻止。'))
     },
     ...(options.auth.method === 'password'
       ? {
-          password: options.auth.password, tryKeyboard: true,
+          password: options.auth.password, tryKeyboard: !pin,
           authHandler(methods, partial) {
             if (!methods) return 'password'
             if (partial) { fail(interactiveError); return false }
-            if (!triedKeyboard && methods.includes('keyboard-interactive')) {
+            if (!pin && !triedKeyboard && methods.includes('keyboard-interactive')) {
               triedKeyboard = true
               return 'keyboard-interactive'
             }
@@ -96,7 +102,7 @@ export function connectSsh(
   // Start on the next microtask so the owner has installed its cleanup handle.
   queueMicrotask(() => {
     if (finished) return
-    phaseTimer = setTimeout(() => fail('SSH 连接超时，请检查主机、端口和网络。'), SSH_HANDSHAKE_TIMEOUT)
+    phaseTimer = setTimeout(() => fail('SSH 连接超时，请检查主机、端口和网络。', 'handshake-timeout'), SSH_HANDSHAKE_TIMEOUT)
     try { client.connect(config) }
     catch { fail('无法启动 SSH 连接，请检查私钥格式及连接参数。') }
   })

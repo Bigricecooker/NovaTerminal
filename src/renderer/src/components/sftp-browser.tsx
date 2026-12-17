@@ -106,6 +106,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
       <div className="flex shrink-0 items-center gap-1.5 border-b px-3 py-2">
         <FolderIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <h2 className="min-w-0 flex-1 truncate font-medium" title={`文件传输 · ${label}`}>文件传输</h2>
+        {directory?.connection && <span className="truncate text-xs text-muted-foreground" title={directory.connection}>{directory.connection}</span>}
         <Button
           size="xs"
           variant={follow ? 'secondary' : 'ghost'}

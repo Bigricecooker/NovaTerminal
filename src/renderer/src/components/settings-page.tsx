@@ -91,6 +91,16 @@ export function SettingsPage({ snapshot, onClose, onSave }: {
                 <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" onClick={() => {
                   void window.novaDirectories?.pick().then((directory) => { if (directory) patch('directory', directory) }).catch(() => setError('无法选择目录。'))
                 }}>选择目录</Button><Button type="button" variant="ghost" onClick={() => patch('directory', '')}>使用主目录</Button></div></Field>
+              <Field><FieldLabel htmlFor="setting-file-mode">文件连接模式</FieldLabel>
+                <NativeSelect id="setting-file-mode" value={draft.fileMode} onChange={(event) => {
+                  const mode = event.target.value
+                  if (mode === 'auto' || mode === 'shared' || mode === 'dedicated') patch('fileMode', mode)
+                }}>
+                  <NativeSelectOption value="auto">自动</NativeSelectOption>
+                  <NativeSelectOption value="dedicated">独立连接</NativeSelectOption>
+                  <NativeSelectOption value="shared">共享连接</NativeSelectOption>
+                </NativeSelect>
+              </Field>
               {numeric('maxSessions', '最大会话数', 1, 8, 1)}{toggle('confirmExit', '退出确认')}
             </FieldGroup></FieldSet>
           </TabsContent>

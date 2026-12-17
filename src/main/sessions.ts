@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { MAX_BUFFER, MAX_SESSIONS, SSH_START_TIMEOUT, validateServerMessage, type SavedSshConnection, type SshOptions } from '../shared/terminal-protocol.ts'
 import { publicErrorMessage, type DesktopEvent } from '../shared/desktop-api.ts'
 import { desktopMessage, sessionId } from './security.ts'
@@ -23,12 +23,15 @@ type Session = {
   owner: number; worker?: SessionProcess; started: boolean; pending: number
   inputAt: number; inputCount: number; timer: ReturnType<typeof setTimeout>
   inputs: Map<number, (accepted: boolean) => void>
+  saved?: SavedSshConnection; version?: string
   ssh?: boolean; ready?: boolean
   file?: { requestId: string; resolve: (result: SftpResult) => void; reject: (error: Error) => void }
   remote?: { requestId: string; resolve: (result: RemoteResult) => void; reject: (error: Error) => void }
 }
 
-export function createDesktopSessions(spawn: () => SessionProcess, deliver: (owner: number, event: DesktopEvent) => void, resolveSsh?: (reference: SavedSshConnection) => SshOptions, preferences: () => Pick<Settings, 'maxSessions' | 'shell' | 'directory'> = () => DEFAULT_SETTINGS, progress: (owner: number, event: SftpProgress) => void = () => {}) {
+export function createDesktopSessions(spawn: () => SessionProcess, deliver: (owner: number, event: DesktopEvent) => void, resolveSsh?: (reference: SavedSshConnection) => SshOptions, preferences: () => Pick<Settings, 'maxSessions' | 'shell' | 'directory'> & Partial<Pick<Settings, 'fileMode'>> = () => DEFAULT_SETTINGS, progress: (owner: number, event: SftpProgress) => void = () => {}) {
+  const key = randomBytes(32)
+  const version = (options: SshOptions) => createHmac('sha256', key).update(JSON.stringify(options)).digest('hex')
   const sessions = new Map<string, Session>()
   const slots = new Set<string>()
   // Closing workers retain their slot until exit, including native resource teardown.
@@ -102,6 +105,17 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
         }
         return
       }
+      if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'file-auth') {
+        if (!current.ready || !current.saved || !resolveSsh || !current.file || !('requestId' in raw) || current.file.requestId !== raw.requestId) return
+        const reply = { type: 'file-auth-result', requestId: raw.requestId }
+        try {
+          const ssh = resolveSsh(current.saved)
+          worker.postMessage(version(ssh) === current.version ? { ...reply, ssh } : { ...reply, error: '连接认证已变化，请重新连接终端。' })
+        } catch (error) {
+          worker.postMessage({ ...reply, error: publicErrorMessage(error, '无法重新读取安全存储或私钥文件。') })
+        }
+        return
+      }
       if (sftpEvent(raw)) {
         const file = current.file
         if (!file || file.requestId !== raw.requestId) return
@@ -165,7 +179,10 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
         if (message.savedSsh) {
           try {
             if (!resolveSsh) throw new Error('No credential resolver')
-            message = { type: 'start', cols: message.cols, rows: message.rows, ssh: resolveSsh(message.savedSsh) }
+            current.saved = message.savedSsh
+            const ssh = resolveSsh(current.saved)
+            current.version = version(ssh)
+            message = { type: 'start', cols: message.cols, rows: message.rows, ssh }
           } catch (error) {
             fail(id, publicErrorMessage(error, '无法读取此连接的系统安全存储认证信息；请确认密钥库已解锁。旧连接或凭据失效时，请编辑连接并重新填写认证信息。'))
             return false
@@ -201,7 +218,7 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
       const current = owned(owner, id)
       if (!current.ssh || !current.ready || !current.worker) throw new Error('文件传输仅适用于已连接的 SSH 会话。')
       if (current.file) throw new Error('该会话正在处理其他文件操作。')
-      const request = { ...operation, type: 'sftp', requestId: randomUUID() }
+      const request = { ...operation, mode: preferences().fileMode ?? 'auto', saved: Boolean(current.saved), type: 'sftp', requestId: randomUUID() }
       if (!sftpRequest(request)) throw new Error('文件操作参数无效。')
       return new Promise((resolve, reject) => {
         current.file = { requestId: request.requestId, resolve, reject }

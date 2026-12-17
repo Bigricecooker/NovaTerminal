@@ -6,6 +6,7 @@ export const FONT_STACKS = {
   system: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
 } as const
 export type Settings = {
+  fileMode: 'auto' | 'dedicated' | 'shared'
   theme: 'light' | 'dark' | 'system'; fontFamily: keyof typeof FONT_STACKS
   fontSize: number; lineHeight: number; scrollback: number
   cursorStyle: 'block' | 'underline' | 'bar'; cursorBlink: boolean
@@ -13,7 +14,7 @@ export type Settings = {
   shell: Shell; directory: string; maxSessions: number; confirmExit: boolean
 }
 export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
-  theme: 'system', fontFamily: 'default', fontSize: 14, lineHeight: 1.25, scrollback: 5_000,
+  fileMode: 'auto', theme: 'system', fontFamily: 'default', fontSize: 14, lineHeight: 1.25, scrollback: 5_000,
   cursorStyle: 'block', cursorBlink: true, copyOnSelect: false, confirmMultiline: false,
   confirmClose: true, shell: 'default', directory: '', maxSessions: 4, confirmExit: true,
 })
@@ -49,6 +50,7 @@ export function parseSettings(raw: unknown, platform: Platform): Settings {
     || Array.from(value.directory).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
     || value.directory !== '' && !hasPlatformDirectoryRoot(value.directory, platform)) throw new Error('默认起始目录无效。')
   return {
+    fileMode: option(value.fileMode, ['auto', 'dedicated', 'shared'], '文件连接模式'),
     theme: option(value.theme, ['light', 'dark', 'system'], '主题'),
     fontFamily: option(value.fontFamily, ['default', 'system'], '字体'),
     fontSize: number(value.fontSize, 10, 24, 1, '字号'),
