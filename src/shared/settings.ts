@@ -6,6 +6,7 @@ export const FONT_STACKS = {
   system: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
 } as const
 export type Settings = {
+  uploadLimit: number; downloadLimit: number; serverTransfers: number; globalTransfers: number
   fileMode: 'auto' | 'dedicated' | 'shared'
   theme: 'light' | 'dark' | 'system'; fontFamily: keyof typeof FONT_STACKS
   fontSize: number; lineHeight: number; scrollback: number
@@ -14,6 +15,7 @@ export type Settings = {
   shell: Shell; directory: string; maxSessions: number; confirmExit: boolean
 }
 export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
+  uploadLimit: 0, downloadLimit: 0, serverTransfers: 2, globalTransfers: 4,
   fileMode: 'auto', theme: 'system', fontFamily: 'default', fontSize: 14, lineHeight: 1.25, scrollback: 5_000,
   cursorStyle: 'block', cursorBlink: true, copyOnSelect: false, confirmMultiline: false,
   confirmClose: true, shell: 'default', directory: '', maxSessions: 4, confirmExit: true,
@@ -50,6 +52,10 @@ export function parseSettings(raw: unknown, platform: Platform): Settings {
     || Array.from(value.directory).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
     || value.directory !== '' && !hasPlatformDirectoryRoot(value.directory, platform)) throw new Error('默认起始目录无效。')
   return {
+    serverTransfers: number(value.serverTransfers, 1, 4, 1, '单服务器并发'),
+    globalTransfers: number(value.globalTransfers, 1, 16, 1, '全局并发'),
+    uploadLimit: number(value.uploadLimit, 0, 1048576, 1, '上传限速'),
+    downloadLimit: number(value.downloadLimit, 0, 1048576, 1, '下载限速'),
     fileMode: option(value.fileMode, ['auto', 'dedicated', 'shared'], '文件连接模式'),
     theme: option(value.theme, ['light', 'dark', 'system'], '主题'),
     fontFamily: option(value.fontFamily, ['default', 'system'], '字体'),

@@ -3,7 +3,7 @@ import { StringDecoder } from 'node:string_decoder'
 import ssh2, { type ClientChannel } from 'ssh2'
 import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, type ClientMessage, type ServerMessage, type SshOptions } from '../shared/terminal-protocol.ts'
 import type { KnownHosts } from './known-hosts.ts'
-import { createFileConnection, type FileAuthRequest } from './ssh/file-connection.ts'
+import { createFileChannels, type FileIdentity } from './ssh/file-connection.ts'
 import { createRemoteOperations } from './remote-ops.ts'
 import { runBoundedExec, type ActiveExec } from './ssh-exec.ts'
 import { parseCwdProbeOutput, type SftpEvent, type SftpRequest } from '../shared/sftp.ts'
@@ -19,12 +19,12 @@ const CWD_PROBE_COMMAND = `sh -c 'uname -n 2>/dev/null || echo; if [ -d "/proc/$
 export function createSshSession(
   options: SshOptions, cols: number, rows: number,
   knownHosts: KnownHosts, send: (message: ServerMessage) => void,
-  sendSftp: (event: SftpEvent | FileAuthRequest) => void,
+  sendSftp: (event: SftpEvent | FileIdentity) => void,
   sendRemote: (event: RemoteEvent) => void = () => {},
 ) {
   const { host, port, username } = options
   const client = new Client()
-  const files = createFileConnection(client, knownHosts, sendSftp)
+  const files = createFileChannels(client, sendSftp)
   const remoteOps = createRemoteOperations(client, sendRemote)
   let channel: ClientChannel | undefined
   let finished = false
@@ -98,7 +98,7 @@ export function createSshSession(
   watchdog.unref()
 
   const connection = connectSsh(client, options, knownHosts, send, fail, (identity, reusable) => {
-    files.bind(identity, reusable)
+    if (reusable) sendSftp({ type: 'file-identity', identity })
     client.shell({ term: 'xterm-256color', cols, rows }, (error, stream) => {
       if (finished) { stream?.destroy(); return }
       if (error) { fail('服务器无法打开交互式 SSH 终端。'); return }
@@ -126,7 +126,6 @@ export function createSshSession(
       if (finished || !channel) { sendSftp({ type: 'sftp-result', requestId: request.requestId, error: 'SSH 会话尚未就绪或已关闭。' }); return }
       files.request(request)
     },
-    authorizeFile: files.authorize,
     cancelSftp: files.cancel,
     remote: (request: RemoteRequest) => {
       if (finished || !channel) { sendRemote({ type: 'remote-result', requestId: request.requestId, error: 'SSH 会话尚未就绪或已关闭。' }); return }

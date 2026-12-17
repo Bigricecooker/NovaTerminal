@@ -10,7 +10,7 @@ import { createCredentialStore, readPrivateKeyFile } from './credential-store.ts
 import { credentialId, parseLocalDirectory, parseSshCredentialInput } from '../shared/terminal-protocol.ts'
 import { APP_URL, DEV_URL, assetPath, trustedFrame, windowAction } from './security.ts'
 import { createTransfers } from './transfers/manager.ts'
-import { TASK_CHANNELS } from '../shared/transfers.ts'
+import { TASK_CHANNELS, inProgress } from '../shared/transfers.ts'
 import { createDesktopSessions } from './sessions.ts'
 import { atomicWrite, createSettingsStore } from './settings-store.ts'
 import type { Platform, SettingsSnapshot } from '../shared/settings.ts'
@@ -61,19 +61,21 @@ const sessions = createDesktopSessions(
     transfers.progress(owner, event)
     if (window && !window.isDestroyed() && window.webContents.id === owner && !window.webContents.isDestroyed()) window.webContents.send(SFTP_CHANNELS.progress, event)
   },
+  () => utilityProcess.fork(join(__dirname, 'file-worker.cjs'), [], { stdio: 'ignore', serviceName: 'NovaTerminal Files' }),
 )
 const transfers = createTransfers(sessions, (owner, snapshot) => {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed() && window.webContents.id === owner) {
     window.webContents.send(TASK_CHANNELS.change, snapshot)
   }
-})
+}, () => settings.get())
 const exit = createExitCoordinator((id) => {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(EXIT_CHANNELS.request, id)
 }, () => {
   void sessions.shutdown().finally(() => { quitting = true; app.quit() })
 })
 function requestExit() {
-  exit.begin(Boolean(settings?.get().confirmExit && window && !window.isDestroyed() && !window.webContents.isDestroyed()))
+  const owner = window && !window.isDestroyed() && !window.webContents.isDestroyed() ? window.webContents.id : undefined
+  exit.begin(owner !== undefined && (settings?.get().confirmExit || transfers.list(owner).tasks.some(inProgress)))
 }
 
 function authorize(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): number {
@@ -232,6 +234,15 @@ if (primaryInstance) void app.whenReady().then(async () => {
       return new Response(response.body, { status: response.status, headers })
     } catch { return new Response(null, { status: 404 }) }
   })
+  ipcMain.handle(TASK_CHANNELS.closing, (event, id: unknown) => {
+    const owner = authorize(event)
+    const count = transfers.list(owner).tasks.filter(task => task.sessionId === id && inProgress(task)).length
+    return { count, background: count > 0 && typeof id === 'string' && transfers.canDetach(owner, id) && sessions.canDetach(owner, id) }
+  })
+  ipcMain.handle(TASK_CHANNELS.detach, (event, id: unknown) => {
+    const owner = authorize(event)
+    return typeof id === 'string' && transfers.canDetach(owner, id) && sessions.detach(owner, id)
+  })
   ipcMain.handle(TASK_CHANNELS.list, event => transfers.list(authorize(event)))
   ipcMain.handle(TASK_CHANNELS.clear, event => transfers.clear(authorize(event)))
   ipcMain.handle(TASK_CHANNELS.cancel, (event, id: unknown) => transfers.cancel(authorize(event), id))
@@ -241,7 +252,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
     if (!remotePath(path)) throw new Error('远端目录路径无效。')
     return sessions.sftp(owner, id, { operation: 'list', path })
   })
-  ipcMain.handle(SFTP_CHANNELS.cancel, (event, id: unknown) => sessions.cancelSftp(authorize(event), id))
+  ipcMain.handle(SFTP_CHANNELS.cancel, (event, id: unknown) => sessions.cancelSftp(authorize(event), id, undefined, true))
   ipcMain.handle(REMOTE_CHANNELS.metrics, async (event, id: unknown) => {
     const result = await sessions.remote(authorize(event), id, { operation: 'metrics' })
     if (result.kind !== 'metrics') throw new Error('远端监控数据无效。')

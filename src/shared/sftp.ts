@@ -2,7 +2,7 @@ export const SFTP_CHANNELS = { list: 'sftp:list', upload: 'sftp:upload', downloa
 export const MAX_DIRECTORY_ENTRIES = 1_000
 export type SftpEntry = { name: string; kind: 'directory' | 'file' | 'other'; size: number }
 export type SftpResult = { kind: 'directory'; connection?: string; path: string; entries: SftpEntry[] } | { kind: 'file'; name: string }
-export type SftpProgress = { id: string; transferred: number; total: number }
+export type SftpProgress = { taskId?: string; id: string; transferred: number; total: number }
 export type DesktopSftpApi = {
   list: (id: string, path: string) => Promise<SftpResult>
   upload: (id: string, directory: string) => Promise<{ taskId: string } | null>
@@ -10,7 +10,7 @@ export type DesktopSftpApi = {
   cancel: (id: string) => Promise<void>
   onProgress: (listener: (event: SftpProgress) => void) => () => void
 }
-export type SftpRequest = { type: 'sftp'; mode?: 'auto' | 'shared' | 'dedicated'; saved?: boolean; requestId: string; operation: 'list' | 'upload' | 'download'; path: string; localPath?: string }
+export type SftpRequest = { type: 'sftp'; limit?: number; mode?: 'auto' | 'shared' | 'dedicated'; requestId: string; operation: 'list' | 'upload' | 'download'; path: string; localPath?: string }
 export type SftpEvent = { type: 'sftp-result'; requestId: string; result?: SftpResult; error?: string }
   | { type: 'sftp-progress'; requestId: string; transferred: number; total: number }
 
@@ -68,8 +68,8 @@ export function remoteName(value: unknown): value is string {
 function record(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && !Array.isArray(value) }
 export function sftpRequest(value: unknown): value is SftpRequest {
   return record(value) && value.type === 'sftp' && typeof value.requestId === 'string' && /^[a-f0-9-]{36}$/.test(value.requestId)
+    && (value.limit === undefined || typeof value.limit === 'number' && Number.isInteger(value.limit) && value.limit >= 0 && value.limit <= 1048576)
     && (value.mode === undefined || value.mode === 'auto' || value.mode === 'shared' || value.mode === 'dedicated')
-    && (value.saved === undefined || typeof value.saved === 'boolean')
     && remotePath(value.path) && (value.operation === 'list' && value.localPath === undefined
       || (value.operation === 'upload' || value.operation === 'download') && remotePath(value.localPath))
 }

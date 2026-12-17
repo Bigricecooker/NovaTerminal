@@ -41,6 +41,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
   const [error, setError] = useState('')
   const [progress, setProgress] = useState<SftpProgress | null>(null)
   const mounted = useRef(false)
+  const currentTask = useRef<string | null>(null)
   const observer = useRef<AbortController | null>(null)
   const running = useRef(false)
   const followVersion = useRef(0)
@@ -64,6 +65,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
     setBusy(true); setError(''); setMessage(operation === 'list' ? '正在读取目录…' : '正在选择文件…'); setProgress(null)
     try {
       const submitted = await api[operation](sessionId, target)
+      if (submitted && 'taskId' in submitted) currentTask.current = submitted.taskId
       const result = submitted && 'taskId' in submitted ? await observeTask(submitted.taskId, controller.signal) : submitted
       if (!mounted.current || discarded()) return
       if (result?.kind === 'directory') {
@@ -89,6 +91,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
     } catch (failure) {
       if (mounted.current && !discarded()) { setMessage(''); setError(failure instanceof Error ? failure.message : '文件操作失败，请重试。') }
     } finally {
+      currentTask.current = null
       controller.abort()
       observer.current = null
       running.current = false
@@ -102,7 +105,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
   useEffect(() => {
     mounted.current = true
     const unsubscribe = window.novaSftp?.onProgress((event) => {
-      if (event.id === sessionId && running.current) { setProgress(event); setMessage('正在传输…') }
+      if (event.id === sessionId && running.current && currentTask.current === event.taskId) { setProgress(event); setMessage('正在传输…') }
     })
     return () => { mounted.current = false; unsubscribe?.(); if (observer.current) observer.current.abort(); else if (running.current) void window.novaSftp?.cancel(sessionId).catch(() => {}) }
   }, [sessionId])
@@ -124,7 +127,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
   }
   const browse = (target: string) => { setFollowing(false); void perform('list', target) }
   const refresh = () => { if (follow) onSyncDirectory?.(); void perform('list', followPath ?? directory?.path ?? '.') }
-  const cancel = () => { void window.novaSftp?.cancel(sessionId).catch((failure: unknown) => { if (mounted.current) setError(failure instanceof Error ? failure.message : '无法取消文件操作。') }) }
+  const cancel = () => { void (currentTask.current ? window.novaTransfers?.cancel(currentTask.current) : window.novaSftp?.cancel(sessionId))?.catch((failure: unknown) => { if (mounted.current) setError(failure instanceof Error ? failure.message : '无法取消文件操作。') }) }
   const showPausedBanner = connected && !follow && terminalDirectory !== null && directory?.path !== terminalDirectory
 
   return (

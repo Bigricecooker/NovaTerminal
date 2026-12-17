@@ -30,7 +30,7 @@ export function SettingsPage({ snapshot, onClose, onSave }: {
     <Field orientation="horizontal"><FieldLabel htmlFor={`setting-${key}`}>{label}</FieldLabel>
       <Switch id={`setting-${key}`} checked={draft[key]} onCheckedChange={(value) => patch(key, value)} /></Field>
   )
-  const numeric = (key: 'fontSize' | 'lineHeight' | 'scrollback' | 'maxSessions', label: string, min: number, max: number, step: number) => (
+  const numeric = (key: 'fontSize' | 'lineHeight' | 'scrollback' | 'maxSessions' | 'serverTransfers' | 'globalTransfers' | 'uploadLimit' | 'downloadLimit', label: string, min: number, max: number, step: number) => (
     <Field><FieldLabel htmlFor={`setting-${key}`}>{label}</FieldLabel>
       <Input id={`setting-${key}`} name={key} type="number" value={Number.isNaN(draft[key]) ? '' : draft[key]} min={min} max={max} step={step}
         onChange={(event) => patch(key, event.target.valueAsNumber)} required /></Field>
@@ -101,6 +101,9 @@ export function SettingsPage({ snapshot, onClose, onSave }: {
                   <NativeSelectOption value="shared">共享连接</NativeSelectOption>
                 </NativeSelect>
               </Field>
+              {numeric('serverTransfers', '单服务器并发', 1, 4, 1)}{numeric('globalTransfers', '全局传输并发', 1, 16, 1)}
+              {numeric('uploadLimit', '单任务上传 KiB/s（0 不限）', 0, 1048576, 1)}
+              {numeric('downloadLimit', '单任务下载 KiB/s（0 不限）', 0, 1048576, 1)}
               {numeric('maxSessions', '最大会话数', 1, 8, 1)}{toggle('confirmExit', '退出确认')}
             </FieldGroup></FieldSet>
           </TabsContent>

@@ -129,3 +129,9 @@ export function connectSsh(
     },
   }
 }
+
+export function isHostIdentity(value: unknown): value is HostIdentity {
+  return typeof value === 'object' && value !== null && 'algorithm' in value && typeof value.algorithm === 'string'
+    && /^[a-z0-9@._-]{1,64}$/.test(value.algorithm) && 'fingerprint' in value && typeof value.fingerprint === 'string'
+    && /^SHA256:[a-zA-Z0-9+/]{43}$/.test(value.fingerprint)
+}

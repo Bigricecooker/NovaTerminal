@@ -120,7 +120,7 @@ test('real SFTP shares SSH trust, streams files, protects existing targets, canc
   const beforeCancel = client.progress().length
   const cancelled = client.sftp({ operation: 'download', path: '/home/test/上传.bin', localPath: join(temporary, 'cancel.bin') })
   const rejected = assert.rejects(cancelled, /取消/)
-  assert.throws(() => client.sftp({ operation: 'list', path: '.' }), /其他文件操作/)
+  assert.equal((await client.sftp({ operation: 'list', path: '.' })).kind, 'directory')
   await wait(() => client.progress().slice(beforeCancel).some((event) => event.transferred > 0))
   client.send({ type: 'input', data: 'SFTP_SHELL_ALIVE' })
   await wait(() => client.output().includes('SFTP_SHELL_ALIVE'))

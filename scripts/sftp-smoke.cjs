@@ -211,8 +211,33 @@ app.once('browser-window-created', (_event, window) => {
       assert.ok(await evaluate(pathIs('/home')), 'A foreign hostname must remain rejected even when remoteHost is known')
       await clickLabel('关闭文件传输')
       await wait('!' + inPanel(''))
-      await evaluate('window.novaTerminal.close(window.__events.find(e => e.message?.type === "ready").id)')
+      await evaluate('window.novaSettings.save({...window.novaSettings.initial.values, fileMode:"dedicated"})')
+      remote.slow(true)
+      const startSlow = async name => {
+        const output = path.join(process.env.NOVA_TEST_PROFILE, name)
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath: output })
+        const { taskId } = await evaluate('window.novaSftp.download(window.__events.find(e => e.message?.type === "ready").id, "/home/test/slow.bin")')
+        const state = `window.novaTransfers.list().then(s => s.tasks.find(t => t.id === '${taskId}')?.state)`
+        await wait(state + '.then(v => v === "running")')
+        return { state, output }
+      }
+      const lost = await startSlow('lost.bin')
+      const files = app.getAppMetrics().filter(metric => metric.name === 'NovaTerminal Files')
+      assert.equal(files.length, 1)
+      process.kill(files[0].pid, 'SIGKILL')
+      await wait(lost.state + '.then(v => v === "interrupted")')
+      await evaluate('window.novaTerminal.send(window.__events.find(e => e.message?.type === "ready").id, {type:"input", data:"FILE_PROCESS_GONE"})')
+      await wait('window.__events.some(e => e.message?.data?.includes("FILE_PROCESS_GONE"))')
+      const background = await startSlow('background.bin')
+      await clickLabel('关闭SFTP 测试')
+      await wait('document.body.innerText.includes("后台继续传输")')
+      await click('后台继续传输')
       await wait('window.__events.some(e => e.closed)')
+      remote.slow(false)
+      await wait(background.state + '.then(v => v === "completed")')
+      assert.deepEqual(await fs.readFile(background.output), remote.files.get('/home/test/slow.bin'))
+      for (let i = 0; i < 50 && app.getAppMetrics().some(metric => metric.name === 'NovaTerminal Files'); i++) await delay(100)
+      assert.ok(!app.getAppMetrics().some(metric => metric.name === 'NovaTerminal Files'))
 
       await remote.close(); remote = undefined
       console.log('Desktop smoke passed: SFTP dedicated and shared connections, OSC 7 and exec CWD directory following, manual pause and deferred follow, picker cancellation, upload/download bytes, progress, collision protection, cancellation, sandbox, small dark layout and live terminal.')

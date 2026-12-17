@@ -1,10 +1,12 @@
+import { createFileRouter } from './transfers/router.ts'
+import { isHostIdentity, type HostIdentity } from '../server/ssh/connection.ts'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { MAX_BUFFER, MAX_SESSIONS, SSH_START_TIMEOUT, validateServerMessage, type SavedSshConnection, type SshOptions } from '../shared/terminal-protocol.ts'
 import { publicErrorMessage, type DesktopEvent } from '../shared/desktop-api.ts'
 import { desktopMessage, sessionId } from './security.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/settings.ts'
 import type { InputMessage } from '../shared/terminal-input.ts'
-import { sftpEvent, sftpRequest, type SftpRequest, type SftpResult, type SftpProgress } from '../shared/sftp.ts'
+import { sftpEvent, type SftpRequest, type SftpResult, type SftpProgress } from '../shared/sftp.ts'
 import { remoteEvent, remoteRequest, type RemoteRequest, type RemoteResult } from '../shared/remote-ops.ts'
 
 export type RemoteOperation =
@@ -25,14 +27,22 @@ type Session = {
   inputs: Map<number, (accepted: boolean) => void>
   saved?: SavedSshConnection; version?: string
   ssh?: boolean; ready?: boolean
-  file?: { requestId: string; resolve: (result: SftpResult) => void; reject: (error: Error) => void }
+  files?: ReturnType<typeof createFileRouter>; pin?: HostIdentity
   remote?: { requestId: string; resolve: (result: RemoteResult) => void; reject: (error: Error) => void }
 }
 
-export function createDesktopSessions(spawn: () => SessionProcess, deliver: (owner: number, event: DesktopEvent) => void, resolveSsh?: (reference: SavedSshConnection) => SshOptions, preferences: () => Pick<Settings, 'maxSessions' | 'shell' | 'directory'> & Partial<Pick<Settings, 'fileMode'>> = () => DEFAULT_SETTINGS, progress: (owner: number, event: SftpProgress) => void = () => {}) {
+export function createDesktopSessions(spawn: () => SessionProcess, deliver: (owner: number, event: DesktopEvent) => void, resolveSsh?: (reference: SavedSshConnection) => SshOptions, preferences: () => Pick<Settings, 'maxSessions' | 'shell' | 'directory'> & Partial<Pick<Settings, 'fileMode'>> = () => DEFAULT_SETTINGS, progress: (owner: number, event: SftpProgress) => void = () => {}, spawnFile?: () => SessionProcess) {
   const key = randomBytes(32)
   const version = (options: SshOptions) => createHmac('sha256', key).update(JSON.stringify(options)).digest('hex')
   const sessions = new Map<string, Session>()
+  const background = new Map<string, Session>()
+  function newFileWorker() {
+    if (!spawnFile) throw new Error('文件进程不可用。')
+    const worker = spawnFile()
+    workers.add(worker)
+    worker.once('exit', () => workers.delete(worker))
+    return worker
+  }
   const slots = new Set<string>()
   // Closing workers retain their slot until exit, including native resource teardown.
   const workers = new Set<SessionProcess>()
@@ -42,8 +52,7 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
     if (!current) return
     sessions.delete(id)
     clearTimeout(current.timer)
-    current.file?.reject(new Error('SSH 会话已关闭，文件操作已取消。'))
-    delete current.file
+    current.files?.close(background.has(id))
     current.remote?.reject(new Error('SSH 会话已关闭，远端操作已取消。'))
     delete current.remote
     for (const settle of current.inputs.values()) settle(false)
@@ -105,32 +114,11 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
         }
         return
       }
-      if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'file-auth') {
-        if (!current.ready || !current.saved || !resolveSsh || !current.file || !('requestId' in raw) || current.file.requestId !== raw.requestId) return
-        const reply = { type: 'file-auth-result', requestId: raw.requestId }
-        try {
-          const ssh = resolveSsh(current.saved)
-          worker.postMessage(version(ssh) === current.version ? { ...reply, ssh } : { ...reply, error: '连接认证已变化，请重新连接终端。' })
-        } catch (error) {
-          worker.postMessage({ ...reply, error: publicErrorMessage(error, '无法重新读取安全存储或私钥文件。') })
-        }
+      if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'file-identity') {
+        if (!current.ready && !current.pin && 'identity' in raw && isHostIdentity(raw.identity)) current.pin = raw.identity
         return
       }
-      if (sftpEvent(raw)) {
-        const file = current.file
-        if (!file || file.requestId !== raw.requestId) return
-        if (raw.type === 'sftp-progress') progress(current.owner, { id, transferred: raw.transferred, total: raw.total })
-        else {
-          delete current.file
-          if (raw.error || !raw.result) {
-            const error = new Error(raw.error ?? 'SFTP 响应无效。')
-            // Electron logs rejected IPC handlers, including local paths in their stack.
-            error.stack = error.message
-            file.reject(error)
-          } else file.resolve(raw.result)
-        }
-        return
-      }
+      if (sftpEvent(raw)) { current.files?.receive(worker, raw); return }
       if (remoteEvent(raw)) {
         const pendingRemote = current.remote
         if (!pendingRemote || pendingRemote.requestId !== raw.requestId) return
@@ -212,26 +200,30 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
     sftpAvailable: (owner: number, id: unknown) => {
       const current = owned(owner, id)
       if (!current.ssh || !current.ready || !current.worker) throw new Error('文件传输仅适用于已连接的 SSH 会话。')
-      if (current.file) throw new Error('该会话正在处理其他文件操作。')
       return current.saved ? `${current.saved.host}:${current.saved.port}` : 'SSH'
     },
-    sftp: (owner: number, id: unknown, operation: Omit<SftpRequest, 'type' | 'requestId'>): Promise<SftpResult> => {
+    sftp: (owner: number, id: unknown, operation: Omit<SftpRequest, 'type' | 'requestId'>, taskId?: string): Promise<SftpResult> => {
       const current = owned(owner, id)
-      if (!current.ssh || !current.ready || !current.worker) throw new Error('文件传输仅适用于已连接的 SSH 会话。')
-      if (current.file) throw new Error('该会话正在处理其他文件操作。')
-      const request = { ...operation, mode: preferences().fileMode ?? 'auto', saved: Boolean(current.saved), type: 'sftp', requestId: randomUUID() }
-      if (!sftpRequest(request)) throw new Error('文件操作参数无效。')
-      return new Promise((resolve, reject) => {
-        current.file = { requestId: request.requestId, resolve, reject }
-        try { current.worker?.postMessage(request) }
-        catch { delete current.file; reject(new Error('SFTP 会话进程不可用。')) }
-      })
+      if (typeof id !== 'string' || !current.ssh || !current.ready || !current.worker) throw new Error('文件传输仅适用于已连接的 SSH 会话。')
+      current.files ??= createFileRouter(id, current.worker, current.saved ? current.pin : undefined, spawnFile && newFileWorker, () => {
+        if (!current.saved || !resolveSsh) throw new Error('无法重新读取认证信息。')
+        const ssh = resolveSsh(current.saved)
+        if (version(ssh) !== current.version) throw new Error('连接认证已变化，请重新连接终端。')
+        return ssh
+      }, event => progress(owner, event), () => background.delete(id))
+      return current.files.request({ ...operation, mode: preferences().fileMode ?? 'auto' }, taskId)
     },
-    cancelSftp: (owner: number, id: unknown) => {
+    cancelSftp: (owner: number, id: unknown, taskId?: string, browseOnly = false) => {
+      const current = typeof id === 'string' && background.get(id) || owned(owner, id)
+      if (current.owner === owner) current.files?.cancel(taskId, browseOnly)
+    },
+    canDetach: (owner: number, id: string) => owned(owner, id).files?.backgroundAllowed() ?? false,
+    detach: (owner: number, id: string) => {
       const current = owned(owner, id)
-      if (current.file) {
-        try { current.worker?.postMessage({ type: 'sftp-cancel' }) } catch { /* Worker already exited. */ }
-      }
+      if (!current.files?.backgroundAllowed()) return false
+      background.set(id, current)
+      close(id)
+      return true
     },
     remote: (owner: number, id: unknown, operation: RemoteOperation): Promise<RemoteResult> => {
       const current = owned(owner, id)
@@ -251,10 +243,12 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
       if (typeof id === 'string') close(id)
     },
     closeOwner: (owner: number) => {
+      for (const current of background.values()) if (current.owner === owner) current.files?.close()
       for (const [id, current] of sessions) if (current.owner === owner) close(id)
     },
     dispose: () => { for (const id of sessions.keys()) close(id) },
     shutdown: async () => {
+      for (const current of background.values()) current.files?.close()
       for (const id of sessions.keys()) close(id)
       await Promise.all([...workers].map((worker) => new Promise<void>((done) => {
         const timeout = setTimeout(() => { worker.kill(); done() }, 4_000)

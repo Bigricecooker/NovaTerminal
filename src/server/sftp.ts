@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, link, lstat, unlink } from 'node:fs/promises'
@@ -91,8 +92,14 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
       let lastProgress = 0
       const meter = (total: number) => async function* (source: AsyncIterable<Buffer>) {
         send({ type: 'sftp-progress', requestId: request.requestId, transferred: 0, total })
+        let deadline = performance.now()
         for await (const chunk of source) {
           signal.throwIfAborted()
+          if (request.limit) {
+            clearTimeout(idle)
+            deadline = Math.max(performance.now(), deadline) + chunk.length * 1000 / (request.limit * 1024)
+            await delay(Math.max(0, deadline - performance.now()), undefined, { signal })
+          }
           transferred += chunk.length
           if (transferred > total) throw new SftpOperationError('源文件大小已变化，请重试。')
           touch()

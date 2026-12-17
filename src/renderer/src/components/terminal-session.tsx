@@ -43,9 +43,9 @@ function terminalTheme(): ITheme {
   }
 }
 
-export function TerminalSession({ dark, settings, active, selected, label, target, tabActionContainer, onPhase, onReconnect }: {
+export function TerminalSession({ dark, settings, active, selected, label, target, tabActionContainer, onSession, onPhase, onReconnect }: {
   dark: boolean; settings: Settings; active: boolean; selected: boolean; label: string; target: TerminalTarget
-  tabActionContainer: HTMLElement | null; onPhase: (phase: Phase) => void; onReconnect: () => void
+  tabActionContainer: HTMLElement | null; onSession: (id: string) => void; onPhase: (phase: Phase) => void; onReconnect: () => void
 }) {
   const container = useRef<HTMLDivElement>(null)
   const controls = useRef<Controls | null>(null)
@@ -75,6 +75,7 @@ export function TerminalSession({ dark, settings, active, selected, label, targe
   const [hostKey, setHostKey] = useState<HostKey | null>(null)
   const [size, setSize] = useState<{ cols: number; rows: number } | null>(null)
   const clearSearch = useCallback(() => { controls.current?.regexSearch.cancel(); controls.current?.search.clearDecorations(); controls.current?.terminal.clearSelection() }, [])
+  useEffect(() => { if (sessionId) onSession(sessionId) }, [sessionId, onSession])
   useEffect(() => { onPhase(session.phase) }, [onPhase, session.phase])
 
   useEffect(() => {

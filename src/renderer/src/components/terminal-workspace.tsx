@@ -5,6 +5,7 @@ import { ServerIcon, TerminalIcon, XIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { inProgress } from '@shared/transfers'
 import { TransferCenter } from './transfer-center'
 import { TerminalSession } from '@/components/terminal-session'
 import { AssetSidebar } from '@/components/asset-sidebar'
@@ -22,7 +23,10 @@ export function TerminalWorkspace({ dark, settings, platform, visible, onSetting
   const activeBeforeDrag = useRef<string | null>(null)
   const [drop, setDrop] = useState<{ id: string; position: 'before' | 'after' } | null>(null)
   const [phases, setPhases] = useState<Record<string, Phase>>({})
-  const [confirm, setConfirm] = useState<{ kind: 'tab'; id: string } | { kind: 'exit'; id: number } | null>(null)
+  const sessionIds = useRef(new Map<string, string>())
+  const [transferCount, setTransferCount] = useState(0)
+  useEffect(() => window.novaTransfers?.onChange(event => setTransferCount(event.tasks.filter(inProgress).length)), [])
+  const [confirm, setConfirm] = useState<{ kind: 'tab'; id: string; sessionId?: string; count?: number; background?: boolean } | { kind: 'exit'; id: number } | null>(null)
   const exitFocus = useRef<{ id: number; element: HTMLElement | null } | null>(null)
   const [notice, setNotice] = useState('')
   const [tabActions, setTabActions] = useState<HTMLDivElement | null>(null)
@@ -32,19 +36,29 @@ export function TerminalWorkspace({ dark, settings, platform, visible, onSetting
   }, [])
   const activeCount = state.tabs.filter((tab) => activePhase(phases[tab.id] ?? 'connecting')).length
   const closeTab = useCallback((id: string) => {
+    sessionIds.current.delete(id)
     dispatch({ type: 'close', id })
     setPhases((current) => { const next = { ...current }; delete next[id]; return next })
   }, [])
   const requestClose = useCallback((id: string) => {
+    const sessionId = sessionIds.current.get(id)
+    if (sessionId && window.novaTransfers && activePhase(phases[id] ?? 'connecting')) {
+      void window.novaTransfers.closing(sessionId).then(result => {
+        if (sessionIds.current.get(id) !== sessionId) return
+        if (result.count || settings.confirmClose) setConfirm(current => current ?? { kind: 'tab', id, sessionId, ...result })
+        else closeTab(id)
+      }).catch(() => setNotice('无法核对传输状态，请重试。'))
+      return
+    }
     if (settings.confirmClose && activePhase(phases[id] ?? 'connecting')) setConfirm((current) => current ?? { kind: 'tab', id })
     else closeTab(id)
   }, [settings.confirmClose, phases, closeTab])
   useEffect(() => window.novaExit?.onRequest((id) => {
     // Repeated ACK probes must not replace the original focus with a dialog button.
-    if (activeCount && exitFocus.current?.id !== id) exitFocus.current = { id, element: document.activeElement instanceof HTMLElement ? document.activeElement : null }
-    void window.novaExit?.reply(id, activeCount ? 'ack' : 'exit')
-    if (activeCount) setConfirm((current) => current?.kind === 'exit' && current.id === id ? current : { kind: 'exit', id })
-  }), [activeCount])
+    if ((activeCount || transferCount) && exitFocus.current?.id !== id) exitFocus.current = { id, element: document.activeElement instanceof HTMLElement ? document.activeElement : null }
+    void window.novaExit?.reply(id, activeCount || transferCount ? 'ack' : 'exit')
+    if (activeCount || transferCount) setConfirm((current) => current?.kind === 'exit' && current.id === id ? current : { kind: 'exit', id })
+  }), [activeCount, transferCount])
   useEffect(() => {
     const active = tabsContainer.current?.querySelector<HTMLElement>('[role="tab"][data-state="active"]')
     active?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -124,13 +138,23 @@ export function TerminalWorkspace({ dark, settings, platform, visible, onSetting
             else document.querySelector<HTMLTextAreaElement>('[role="tabpanel"][data-state="active"] .xterm-helper-textarea')?.focus()
           }}>
           <AlertDialogHeader><AlertDialogTitle>{confirm?.kind === 'exit' ? '退出 NovaTerminal？' : '关闭运行中的会话？'}</AlertDialogTitle>
-            <AlertDialogDescription>{confirm?.kind === 'exit' ? `仍有 ${activeCount} 个会话活动，退出会断开全部会话。` : '关闭会断开此会话并清除终端输出，已保存的连接不受影响。'}</AlertDialogDescription></AlertDialogHeader>
-          <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel><AlertDialogAction onClick={(event) => {
+            <AlertDialogDescription>{confirm?.kind === 'exit' ? `仍有 ${activeCount} 个会话活动，退出会断开全部会话。${transferCount ? '另有 ' + transferCount + ' 个文件任务将中断。' : ''}` : confirm?.count ? `此会话有 ${confirm.count} 个文件任务，关闭会中断传输。可取消关闭并等待完成。` : '关闭会断开此会话并清除终端输出，已保存的连接不受影响。'}</AlertDialogDescription></AlertDialogHeader>
+          <AlertDialogFooter><AlertDialogCancel>取消</AlertDialogCancel>
+            {confirm?.kind === 'tab' && confirm.background && confirm.sessionId && <Button variant="outline" onClick={() => {
+              const sessionId = confirm.sessionId
+              if (!sessionId) return
+              void window.novaTransfers?.detach(sessionId).then(ok => {
+                if (ok) closeTab(confirm.id)
+                else setNotice('传输状态已变化，请重新确认关闭。')
+                setConfirm(null)
+              }).catch(() => { setConfirm(null); setNotice('无法保留后台传输。') })
+            }}>后台继续传输</Button>}
+            <AlertDialogAction onClick={(event) => {
             event.preventDefault()
             if (confirm?.kind === 'tab') closeTab(confirm.id)
             else if (confirm) void window.novaExit?.reply(confirm.id, 'exit')
             setConfirm(null)
-          }}>{confirm?.kind === 'exit' ? '退出' : '关闭会话'}</AlertDialogAction></AlertDialogFooter>
+          }}>{confirm?.kind === 'exit' ? '退出' : confirm?.count ? '停止传输并关闭' : '关闭会话'}</AlertDialogAction></AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
       {actionContainer && createPortal(
@@ -214,6 +238,7 @@ export function TerminalWorkspace({ dark, settings, platform, visible, onSetting
               <TerminalSession key={`${tab.id}-${tab.generation ?? 0}`} dark={dark} settings={settings}
                 active={visible && state.activeId === tab.id} selected={state.activeId === tab.id}
                 label={tab.label} target={tab.target} tabActionContainer={tabActions}
+                onSession={id => { if (tab.target.kind === 'ssh') sessionIds.current.set(tab.id, id) }}
                 onPhase={(phase) => reportPhase(tab.id, phase)} onReconnect={() => reconnect(tab.id)} />
             </TabsContent>
           ))}
