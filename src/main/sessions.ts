@@ -213,6 +213,7 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
       const current = owned(owner, id)
       if (!current.ssh || !current.ready || !current.worker) throw new Error('文件传输仅适用于已连接的 SSH 会话。')
       if (current.file) throw new Error('该会话正在处理其他文件操作。')
+      return current.saved ? `${current.saved.host}:${current.saved.port}` : 'SSH'
     },
     sftp: (owner: number, id: unknown, operation: Omit<SftpRequest, 'type' | 'requestId'>): Promise<SftpResult> => {
       const current = owned(owner, id)

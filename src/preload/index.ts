@@ -16,6 +16,20 @@ import { REMOTE_CHANNELS, validPid, validSignal, type DesktopRemoteApi } from '.
 function publicFailure(error: unknown, fallback: string): never {
   throw new Error(publicErrorMessage(error, fallback))
 }
+import { TASK_CHANNELS, type TasksApi, type TaskSnapshot } from '../shared/transfers.ts'
+
+const tasks: TasksApi = {
+  list: () => ipcRenderer.invoke(TASK_CHANNELS.list),
+  clear: () => ipcRenderer.invoke(TASK_CHANNELS.clear),
+  cancel: (id) => ipcRenderer.invoke(TASK_CHANNELS.cancel, id),
+  onChange: (listener) => {
+    const handler = (_event: IpcRendererEvent, snapshot: TaskSnapshot) => listener(snapshot)
+    ipcRenderer.on(TASK_CHANNELS.change, handler)
+    return () => { ipcRenderer.removeListener(TASK_CHANNELS.change, handler) }
+  },
+}
+contextBridge.exposeInMainWorld('novaTransfers', tasks)
+
 const sftpApi: DesktopSftpApi = {
   list: (id, path) => remotePath(path) ? ipcRenderer.invoke(SFTP_CHANNELS.list, id, path).catch((error: unknown) => publicFailure(error, '无法读取远端目录。')) : Promise.reject(new Error('远端目录路径无效。')),
   upload: (id, path) => remotePath(path) ? ipcRenderer.invoke(SFTP_CHANNELS.upload, id, path).catch((error: unknown) => publicFailure(error, '上传失败，请检查权限和目标文件。')) : Promise.reject(new Error('远端目录路径无效。')),

@@ -60,5 +60,5 @@ export function publicErrorMessage(error: unknown, fallback: string): string {
 }
 
 declare global {
-  interface Window { novaRemote?: DesktopRemoteApi; novaSftp?: DesktopSftpApi; novaConnections?: DesktopTransferApi; novaLinks?: DesktopLinkApi; novaExit?: DesktopExitApi; novaClipboard?: DesktopClipboardApi; novaSettings?: DesktopSettingsApi; novaTerminal?: DesktopTerminalApi; novaWindow?: DesktopWindowApi; novaDirectories?: DesktopDirectoryApi; novaCredentials?: DesktopCredentialApi }
+  interface Window { novaTransfers?: import('./transfers.ts').TasksApi; novaRemote?: DesktopRemoteApi; novaSftp?: DesktopSftpApi; novaConnections?: DesktopTransferApi; novaLinks?: DesktopLinkApi; novaExit?: DesktopExitApi; novaClipboard?: DesktopClipboardApi; novaSettings?: DesktopSettingsApi; novaTerminal?: DesktopTerminalApi; novaWindow?: DesktopWindowApi; novaDirectories?: DesktopDirectoryApi; novaCredentials?: DesktopCredentialApi }
 }

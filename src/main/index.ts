@@ -9,6 +9,8 @@ import { DESKTOP_CHANNELS, WINDOW_CHANNELS, DIRECTORY_CHANNEL, CREDENTIAL_CHANNE
 import { createCredentialStore, readPrivateKeyFile } from './credential-store.ts'
 import { credentialId, parseLocalDirectory, parseSshCredentialInput } from '../shared/terminal-protocol.ts'
 import { APP_URL, DEV_URL, assetPath, trustedFrame, windowAction } from './security.ts'
+import { createTransfers } from './transfers/manager.ts'
+import { TASK_CHANNELS } from '../shared/transfers.ts'
 import { createDesktopSessions } from './sessions.ts'
 import { atomicWrite, createSettingsStore } from './settings-store.ts'
 import type { Platform, SettingsSnapshot } from '../shared/settings.ts'
@@ -56,9 +58,15 @@ const sessions = createDesktopSessions(
   (reference) => credentialStore().load(reference),
   () => settings.get(),
   (owner, event) => {
+    transfers.progress(owner, event)
     if (window && !window.isDestroyed() && window.webContents.id === owner && !window.webContents.isDestroyed()) window.webContents.send(SFTP_CHANNELS.progress, event)
   },
 )
+const transfers = createTransfers(sessions, (owner, snapshot) => {
+  if (window && !window.isDestroyed() && !window.webContents.isDestroyed() && window.webContents.id === owner) {
+    window.webContents.send(TASK_CHANNELS.change, snapshot)
+  }
+})
 const exit = createExitCoordinator((id) => {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(EXIT_CHANNELS.request, id)
 }, () => {
@@ -103,6 +111,7 @@ async function createWindow() {
     pickerGeneration++
     privateKeyTokens.clear()
     credentialsRecovered = false
+    transfers.clear(current.webContents.id, true)
     sessions.closeOwner(current.webContents.id)
   })
   current.on('close', (event) => {
@@ -223,6 +232,9 @@ if (primaryInstance) void app.whenReady().then(async () => {
       return new Response(response.body, { status: response.status, headers })
     } catch { return new Response(null, { status: 404 }) }
   })
+  ipcMain.handle(TASK_CHANNELS.list, event => transfers.list(authorize(event)))
+  ipcMain.handle(TASK_CHANNELS.clear, event => transfers.clear(authorize(event)))
+  ipcMain.handle(TASK_CHANNELS.cancel, (event, id: unknown) => transfers.cancel(authorize(event), id))
   let pickingSftpFile = false
   ipcMain.handle(SFTP_CHANNELS.list, (event, id: unknown, path: unknown) => {
     const owner = authorize(event)
@@ -271,7 +283,8 @@ if (primaryInstance) void app.whenReady().then(async () => {
       }
       authorize(event)
       if (!localPath || window !== current || current.isDestroyed()) return null
-      return sessions.sftp(owner, id, { operation, path, localPath })
+      if (typeof id !== 'string') throw new Error('会话无效。')
+      return transfers.submit(owner, id, operation, path, localPath)
     } finally { pickingSftpFile = false }
   })
   ipcMain.handle(DESKTOP_CHANNELS.open, (event) => sessions.open(authorize(event)))

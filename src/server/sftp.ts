@@ -96,7 +96,7 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
           transferred += chunk.length
           if (transferred > total) throw new SftpOperationError('源文件大小已变化，请重试。')
           touch()
-          if (Date.now() - lastProgress >= 100) { lastProgress = Date.now(); send({ type: 'sftp-progress', requestId: request.requestId, transferred, total }) }
+          if (Date.now() - lastProgress >= 250) { lastProgress = Date.now(); send({ type: 'sftp-progress', requestId: request.requestId, transferred, total }) }
           yield chunk
         }
         if (transferred !== total) throw new SftpOperationError('源文件大小已变化，请重试。')

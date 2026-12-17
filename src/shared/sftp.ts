@@ -5,8 +5,8 @@ export type SftpResult = { kind: 'directory'; connection?: string; path: string;
 export type SftpProgress = { id: string; transferred: number; total: number }
 export type DesktopSftpApi = {
   list: (id: string, path: string) => Promise<SftpResult>
-  upload: (id: string, directory: string) => Promise<SftpResult | null>
-  download: (id: string, path: string) => Promise<SftpResult | null>
+  upload: (id: string, directory: string) => Promise<{ taskId: string } | null>
+  download: (id: string, path: string) => Promise<{ taskId: string } | null>
   cancel: (id: string) => Promise<void>
   onProgress: (listener: (event: SftpProgress) => void) => () => void
 }

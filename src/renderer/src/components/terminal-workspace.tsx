@@ -5,6 +5,7 @@ import { ServerIcon, TerminalIcon, XIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { TransferCenter } from './transfer-center'
 import { TerminalSession } from '@/components/terminal-session'
 import { AssetSidebar } from '@/components/asset-sidebar'
 import type { Settings, Platform } from '@shared/settings'
@@ -220,6 +221,7 @@ export function TerminalWorkspace({ dark, settings, platform, visible, onSetting
       )}
         </div>
       </div>
+      <TransferCenter />
       {notice && <p role="status" className="shrink-0 border-t px-4 py-2 text-sm">{notice}</p>}
     </>
   )

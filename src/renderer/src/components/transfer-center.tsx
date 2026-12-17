@@ -1,0 +1,65 @@
+import { useEffect, useState } from 'react'
+import { Button } from '@/components/ui/button'
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { formatFileSize } from '@shared/sftp'
+import { inProgress, type TaskSnapshot, type Transfer } from '@shared/transfers'
+
+const labels = { waiting: '准备中', running: '传输中', completed: '完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' }
+
+export function TransferCenter() {
+  const [snapshot, setSnapshot] = useState<TaskSnapshot>({ version: -1, tasks: [] })
+  const [open, setOpen] = useState(false)
+  const [host, setHost] = useState('')
+  const [direction, setDirection] = useState('')
+  const [state, setState] = useState('')
+  useEffect(() => {
+    const api = window.novaTransfers
+    if (!api) return
+    const receive = (event: TaskSnapshot) => setSnapshot(previous => previous.version < event.version ? event : previous)
+    const unsubscribe = api.onChange(receive)
+    void api.list().then(receive)
+    return unsubscribe
+  }, [])
+  const { tasks } = snapshot
+  if (!tasks.length) return null
+  const active = tasks.filter(inProgress)
+  const speed = active.reduce((sum, item) => sum + item.speed, 0)
+  const visible = tasks.filter(item => (!host || item.host === host) && (!direction || item.direction === direction) && (!state || item.state === state))
+  return <section aria-label="传输中心" className="max-h-56 shrink-0 overflow-auto border-t bg-background text-xs">
+    <div className="sticky top-0 flex flex-wrap items-center gap-2 bg-background px-3 py-1">
+      <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>传输中心 · {active.length} 项进行中</Button>
+      {active.length > 0 && <span>{formatFileSize(speed)}/s</span>}
+      {open && <>
+        <NativeSelect aria-label="筛选主机" value={host} onChange={e => setHost(e.target.value)}>
+          <NativeSelectOption value="">全部主机</NativeSelectOption>
+          {[...new Set(tasks.map(item => item.host))].map(value => <NativeSelectOption key={value} value={value}>{value}</NativeSelectOption>)}
+        </NativeSelect>
+        <NativeSelect aria-label="筛选方向" value={direction} onChange={e => setDirection(e.target.value)}>
+          <NativeSelectOption value="">全部方向</NativeSelectOption>
+          <NativeSelectOption value="upload">上传</NativeSelectOption>
+          <NativeSelectOption value="download">下载</NativeSelectOption>
+        </NativeSelect>
+        <NativeSelect aria-label="筛选状态" value={state} onChange={e => setState(e.target.value)}>
+          <NativeSelectOption value="">全部状态</NativeSelectOption>
+          {Object.entries(labels).map(([key, label]) => <NativeSelectOption key={key} value={key}>{label}</NativeSelectOption>)}
+        </NativeSelect>
+        <Button variant="outline" size="xs" onClick={() => { setHost(''); void window.novaTransfers?.clear() }}>清除已结束</Button>
+      </>}
+    </div>
+    {open && visible.toReversed().map(task => <TransferRow key={task.id} task={task} />)}
+  </section>
+}
+
+function TransferRow({ task }: { task: Transfer }) {
+  const eta = task.total !== null && task.speed > 0 ? Math.ceil((task.total - task.transferred) / task.speed) : null
+  return <div className="flex items-center gap-3 border-t px-4 py-2 tabular-nums">
+    <span className="min-w-0 flex-1 truncate" title={task.host}>{task.host}</span>
+    <span className="min-w-0 flex-1 truncate" title={task.name}>{task.direction === 'upload' ? '上传' : '下载'} · {task.name}</span>
+    <span>{formatFileSize(task.transferred)} / {task.total === null ? '—' : formatFileSize(task.total)}</span>
+    <span className="max-w-48 truncate" title={task.error}>{task.error || labels[task.state]}</span>
+    {inProgress(task) && <>
+      <span>{formatFileSize(task.speed)}/s · {eta === null ? '—' : eta + ' 秒'}</span>
+      <Button size="xs" variant="outline" onClick={() => void window.novaTransfers?.cancel(task.id)}>取消</Button>
+    </>}
+  </div>
+}
