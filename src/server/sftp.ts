@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, link, lstat, unlink } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, posix } from 'node:path'
@@ -17,6 +17,8 @@ function hasCode(error: unknown, code: string | number) {
 }
 
 export function createSftpOperations(client: Client, send: (event: SftpEvent) => void) {
+  let publishing = false
+  let pause = false
   let active: { abort: AbortController; done: Promise<void> } | undefined
   const run = async (request: SftpRequest, abort: AbortController): Promise<SftpResult> => {
     const { signal } = abort
@@ -88,13 +90,43 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
       }
       const localPath = request.localPath
       if (!localPath || !isAbsolute(localPath)) throw new SftpOperationError('本地文件路径无效。')
-      let transferred = 0
+      const token = request.resume?.token ?? randomUUID()
+      let offset = request.resume?.offset ?? 0
+      let transferred = offset
+      function publish() {
+        publishing = true
+        send({ type: 'sftp-progress', requestId: request.requestId, transferred, total, publishing: true })
+      }
+      const mismatch = () => new SftpOperationError('源文件或临时文件发生变化，已停止续传。')
+      async function verify(file: import('node:fs/promises').FileHandle, handle: Buffer, source: string, length: number) {
+        if (!request.resume) return
+        if (request.recover && Number.isSafeInteger(length) && length >= 0 && length <= request.resume.total) {
+          offset = length
+          transferred = length
+        }
+        if (source !== request.resume.source || length !== offset) throw mismatch()
+        const local = Buffer.alloc(32768)
+        const remote = Buffer.alloc(32768)
+        for (let at = 0; at < offset;) {
+          const count = Math.min(local.length, offset - at)
+          const read = await call<number>(cb => channel.read(handle, remote, 0, count, at, cb))
+          if (!read || read > count || (await file.read(local, 0, read, at)).bytesRead !== read
+            || !local.subarray(0, read).equals(remote.subarray(0, read))) throw mismatch()
+          at += read
+        }
+      }
+      function paused(source: string, length: number): SftpResult {
+        if (length !== transferred) throw mismatch()
+        temporary = undefined
+        return { kind: 'paused', checkpoint: { token, source, offset: length, total } }
+      }
       let lastProgress = 0
-      const meter = (total: number) => async function* (source: AsyncIterable<Buffer>) {
-        send({ type: 'sftp-progress', requestId: request.requestId, transferred: 0, total })
+      const meter = (total: number, identity: string) => async function* (source: AsyncIterable<Buffer>) {
+        send({ type: 'sftp-progress', requestId: request.requestId, transferred: offset, total, checkpoint: { token, source: identity, offset, total } })
         let deadline = performance.now()
         for await (const chunk of source) {
           signal.throwIfAborted()
+          if (pause) return
           if (request.limit) {
             clearTimeout(idle)
             deadline = Math.max(performance.now(), deadline) + chunk.length * 1000 / (request.limit * 1024)
@@ -106,7 +138,7 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
           if (Date.now() - lastProgress >= 250) { lastProgress = Date.now(); send({ type: 'sftp-progress', requestId: request.requestId, transferred, total }) }
           yield chunk
         }
-        if (transferred !== total) throw new SftpOperationError('源文件大小已变化，请重试。')
+        if (!pause && transferred !== total) throw new SftpOperationError('源文件大小已变化，请重试。')
       }
       let total: number
       let name: string
@@ -122,16 +154,31 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
           else callback(new SftpOperationError('无法检查远端目标文件，请检查权限及服务器状态。'), false)
         }))
         if (exists) throw new SftpOperationError('远端目标文件已存在，为避免覆盖已取消上传。')
-        const file = await open(localPath, constants.O_RDONLY | constants.O_NONBLOCK)
+        if (!(await lstat(localPath)).isFile()) throw new SftpOperationError('只支持上传普通文件。')
+        const file = await open(localPath, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
         try {
           const info = await file.stat()
           if (!info.isFile() || !Number.isSafeInteger(info.size)) throw new SftpOperationError('只支持传输普通文件。')
           total = info.size
-          const temp = posix.join(directory, `.novaterminal-${randomUUID()}.part`)
-          const handle = await call<Buffer>((callback) => channel.open(temp, 'wx', 0o600, callback))
+          const temp = posix.join(directory, `.novaterminal-${token}.part`)
+          const source = createHash('sha256').update(JSON.stringify([directory, info.dev, info.ino, info.size, info.mtimeMs])).digest('hex')
+          if (request.resume) {
+            const partial = await call<import('ssh2').Stats>(cb => channel.lstat(temp, cb))
+            if (!partial.isFile() || (!request.recover && partial.size !== offset)) throw mismatch()
+          }
+          const handle = await call<Buffer>((callback) => channel.open(temp, request.resume ? 'r+' : 'wx', 0o600, callback))
+          if (request.resume) {
+            const partial = await call<import('ssh2').Stats>(cb => channel.fstat(handle, cb))
+            if (!partial.isFile()) throw mismatch()
+            await verify(file, handle, source, partial.size)
+          }
           temporary = temp; remoteTemporary = true
-          await finishTransfer(pipeline(file.createReadStream({ highWaterMark: 65_536, autoClose: true }), meter(total), channel.createWriteStream(temp, { handle, autoClose: true, highWaterMark: 65_536 }), { signal }))
+          await finishTransfer(pipeline(file.createReadStream({ start: offset, highWaterMark: 65_536, autoClose: true }), meter(total, source), channel.createWriteStream(temp, { handle, start: offset, autoClose: true, highWaterMark: 65_536 }), { signal }))
           signal.throwIfAborted()
+          const written = await call<import('ssh2').Stats>(cb => channel.lstat(temp, cb))
+          if (!written.isFile() || written.size !== transferred) throw mismatch()
+          if (pause && transferred < total) return paused(source, written.size)
+          publish()
           // SFTP v3 RENAME refuses existing targets; do not use the overwriting POSIX extension.
           await call<void>((callback) => channel.rename(temp, destination, callback))
           temporary = undefined
@@ -151,13 +198,23 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
         if (!info.isFile() || !Number.isSafeInteger(info.size) || info.size < 0) throw new SftpOperationError('只支持下载普通文件。')
         if (info.size !== listed.size) throw new SftpOperationError('源文件大小已变化，请重试。')
         total = info.size
-        const temp = join(dirname(localPath), `.novaterminal-${randomUUID()}.part`)
-        const file = await open(temp, 'wx', 0o600)
-        temporary = temp
+        const temp = join(dirname(localPath), `.novaterminal-${token}.part`)
+        if (request.resume && !(await lstat(temp)).isFile()) throw mismatch()
+        const file = await open(temp, request.resume ? constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK : 'wx', 0o600)
+        let source: string
         try {
-          await finishTransfer(pipeline(channel.createReadStream(request.path, { handle, highWaterMark: 65_536 }), meter(total), file.createWriteStream({ autoClose: true, highWaterMark: 65_536 }), { signal }))
+          const partial = await file.stat()
+          if (!partial.isFile() || partial.nlink !== 1) throw mismatch()
+          source = createHash('sha256').update(JSON.stringify([request.path, info.size, info.mtime, partial.dev, partial.ino])).digest('hex')
+          await verify(file, handle, source, partial.size)
+          temporary = temp
+          await finishTransfer(pipeline(channel.createReadStream(request.path, { handle, start: offset, highWaterMark: 65_536 }), meter(total, source), file.createWriteStream({ start: offset, autoClose: true, highWaterMark: 65_536 }), { signal }))
         } finally { await file.close() }
         signal.throwIfAborted()
+        const written = await lstat(temp)
+        if (!written.isFile() || written.size !== transferred) throw mismatch()
+        if (pause && transferred < total) return paused(source, written.size)
+        publish()
         await link(temp, localPath).catch((error: unknown) => {
           if (hasCode(error, 'EEXIST')) throw new SftpOperationError(localConflict)
           throw error
@@ -167,7 +224,9 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
       return { kind: 'file', name }
     } finally {
       clearTimeout(idle)
-      if (temporary) {
+      const interrupted = signal.aborted && signal.reason instanceof SftpOperationError
+        && /会话已关闭|通道异常|通道已关闭|超时/.test(signal.reason.message)
+      if (temporary && (!interrupted || !request.managed)) {
         if (remoteTemporary && sftp) {
           const channel = sftp, temp = temporary
           await Promise.race([new Promise<void>((resolve) => channel.unlink(temp, () => resolve())), new Promise<void>((resolve) => { const timer = setTimeout(resolve, 1_000); timer.unref() })])
@@ -179,6 +238,8 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
   return {
     request: (request: SftpRequest) => {
       if (active) { send({ type: 'sftp-result', requestId: request.requestId, error: '该会话正在处理其他文件操作。' }); return }
+      publishing = false
+      pause = false
       const abort = new AbortController()
       const done = run(request, abort).then((result) => { send({ type: 'sftp-result', requestId: request.requestId, result }) }, (error: unknown) => {
         const reason: unknown = abort.signal.aborted ? abort.signal.reason : error
@@ -187,7 +248,8 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
       }).finally(() => { active = undefined })
       active = { abort, done }
     },
-    cancel: () => { active?.abort.abort(new SftpOperationError('已取消文件操作。')) },
+    pause: () => { pause = true },
+    cancel: () => { if (!publishing) active?.abort.abort(new SftpOperationError('已取消文件操作。')) },
     close: async () => { active?.abort.abort(new SftpOperationError('SSH 会话已关闭，文件操作已取消。')); await active?.done },
   }
 }

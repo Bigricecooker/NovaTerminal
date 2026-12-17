@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { SessionProcess } from '../sessions.ts'
 import { record } from '../../shared/settings.ts'
-import { sftpEvent, sftpRequest, type SftpProgress, type SftpRequest, type SftpResult } from '../../shared/sftp.ts'
+import { sftpEvent, sftpRequest, type Checkpoint, type SftpProgress, type SftpRequest, type SftpResult } from '../../shared/sftp.ts'
 import type { SshOptions } from '../../shared/terminal-protocol.ts'
 import type { HostIdentity } from '../../server/ssh/connection.ts'
 import { publicErrorMessage } from '../../shared/desktop-api.ts'
@@ -14,7 +14,7 @@ type Pending = {
 export function createFileRouter(
   id: string, primary: SessionProcess, pin: HostIdentity | undefined,
   spawn: (() => SessionProcess) | undefined, credentials: () => SshOptions,
-  progress: (event: SftpProgress) => void, disposed: () => void,
+  progress: (event: SftpProgress, checkpoint?: Checkpoint, publishing?: boolean) => void, disposed: () => void,
 ) {
   let auxiliary: SessionProcess | undefined
   let ready = false
@@ -63,7 +63,7 @@ export function createFileRouter(
     const job = pending.get(raw.requestId)
     if (!job || job.worker !== worker || !job.sent) return
     if (raw.type === 'sftp-progress') {
-      progress({ id, taskId: raw.requestId, transferred: raw.transferred, total: raw.total })
+      progress({ id, taskId: raw.requestId, transferred: raw.transferred, total: raw.total }, raw.checkpoint, raw.publishing)
     } else if (raw.result) {
       if (raw.result.kind === 'directory' && job.request.mode) {
         raw.result.connection = worker !== primary ? '独立连接' : fallback ? '共享连接 · 独立连接握手超时'
@@ -119,6 +119,10 @@ export function createFileRouter(
   }
   return {
     receive, cancel,
+    pause(requestId: string) {
+      const job = pending.get(requestId)
+      if (job?.sent) job.worker.postMessage({ type: 'sftp-pause', requestId })
+    },
     request(operation: Omit<SftpRequest, 'type' | 'requestId'>, taskId: string = randomUUID()): Promise<SftpResult> {
       const request = { ...operation, type: 'sftp', requestId: taskId }
       if (!sftpRequest(request) || detached || pending.has(taskId)) throw new Error('文件操作参数无效。')

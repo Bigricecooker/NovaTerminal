@@ -57,8 +57,8 @@ const sessions = createDesktopSessions(
   },
   (reference) => credentialStore().load(reference),
   () => settings.get(),
-  (owner, event) => {
-    transfers.progress(owner, event)
+  (owner, event, checkpoint, publishing) => {
+    transfers.progress(owner, event, checkpoint, publishing)
     if (window && !window.isDestroyed() && window.webContents.id === owner && !window.webContents.isDestroyed()) window.webContents.send(SFTP_CHANNELS.progress, event)
   },
   () => utilityProcess.fork(join(__dirname, 'file-worker.cjs'), [], { stdio: 'ignore', serviceName: 'NovaTerminal Files' }),
@@ -67,7 +67,17 @@ const transfers = createTransfers(sessions, (owner, snapshot) => {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed() && window.webContents.id === owner) {
     window.webContents.send(TASK_CHANNELS.change, snapshot)
   }
-}, () => settings.get())
+}, () => settings.get(), () => join(app.getPath('userData'), 'transfers', dev ? 'development.json' : 'desktop.json'),
+async (direction, localPath) => {
+  const current = window
+  if (!current || current.isDestroyed()) return false
+  const selected = direction === 'upload'
+    ? (await dialog.showOpenDialog(current, { title: '继续上传 · 重新选择原文件', properties: ['openFile'] })).filePaths[0]
+    : (await dialog.showSaveDialog(current, { title: '继续下载 · 重新选择原目标', defaultPath: basename(localPath) })).filePath
+  if (!selected) return false
+  if (selected !== localPath) throw new Error('所选路径与原任务不同，已停止恢复。')
+  return current === window && !current.isDestroyed()
+})
 const exit = createExitCoordinator((id) => {
   if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(EXIT_CHANNELS.request, id)
 }, () => {
@@ -115,6 +125,7 @@ async function createWindow() {
     credentialsRecovered = false
     transfers.clear(current.webContents.id, true)
     sessions.closeOwner(current.webContents.id)
+    transfers.restore(current.webContents.id)
   })
   current.on('close', (event) => {
     if (quitting) return
@@ -234,6 +245,9 @@ if (primaryInstance) void app.whenReady().then(async () => {
       return new Response(response.body, { status: response.status, headers })
     } catch { return new Response(null, { status: 404 }) }
   })
+  for (const action of ['pause', 'resume', 'retry'] as const) {
+    ipcMain.handle(TASK_CHANNELS[action], (event, id: unknown) => transfers.action(authorize(event), id, action))
+  }
   ipcMain.handle(TASK_CHANNELS.closing, (event, id: unknown) => {
     const owner = authorize(event)
     const count = transfers.list(owner).tasks.filter(task => task.sessionId === id && inProgress(task)).length

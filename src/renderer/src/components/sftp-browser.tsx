@@ -17,6 +17,7 @@ async function observeTask(taskId: string, signal: AbortSignal): Promise<SftpRes
     function receive(snapshot: TaskSnapshot) {
       const task = snapshot.tasks.find(item => item.id === taskId)
       if (!task || inProgress(task)) return
+      if (task.state === 'paused') return
       if (task.state === 'completed') resolve({ kind: 'file', name: task.name })
       else reject(new Error(task.error ?? '传输已停止。'))
     }
@@ -68,6 +69,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
       if (submitted && 'taskId' in submitted) currentTask.current = submitted.taskId
       const result = submitted && 'taskId' in submitted ? await observeTask(submitted.taskId, controller.signal) : submitted
       if (!mounted.current || discarded()) return
+      if (result?.kind === 'paused') return
       if (result?.kind === 'directory') {
         if (directoryPath.current !== result.path) setFilter('')
         directoryPath.current = result.path

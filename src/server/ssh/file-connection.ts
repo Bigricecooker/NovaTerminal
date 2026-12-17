@@ -20,6 +20,7 @@ export function createFileChannels(client: Client, send: (event: SftpEvent) => v
       operations.set(request.requestId, operation)
       operation.request(request)
     },
+    pause(id: string) { operations.get(id)?.pause() },
     cancel(id: string) { operations.get(id)?.cancel() },
     async close() { await Promise.all([...operations.values()].map(operation => operation.close())) },
   }

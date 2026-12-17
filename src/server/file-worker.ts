@@ -37,5 +37,6 @@ parent.on('message', ({ data }: { data: unknown }) => {
       parent.postMessage({ type: 'file-ready' })
     }, data.identity)
   } else if (ready && sftpRequest(data)) channels.request(data)
+  else if (data.type === 'sftp-pause' && typeof data.requestId === 'string') channels.pause(data.requestId)
   else if (data.type === 'sftp-cancel' && typeof data.requestId === 'string') channels.cancel(data.requestId)
 })

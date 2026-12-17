@@ -19,6 +19,9 @@ function publicFailure(error: unknown, fallback: string): never {
 import { TASK_CHANNELS, type TasksApi, type TaskSnapshot } from '../shared/transfers.ts'
 
 const tasks: TasksApi = {
+  pause: id => ipcRenderer.invoke(TASK_CHANNELS.pause, id),
+  resume: id => ipcRenderer.invoke(TASK_CHANNELS.resume, id),
+  retry: id => ipcRenderer.invoke(TASK_CHANNELS.retry, id),
   closing: id => ipcRenderer.invoke(TASK_CHANNELS.closing, id),
   detach: id => ipcRenderer.invoke(TASK_CHANNELS.detach, id),
   list: () => ipcRenderer.invoke(TASK_CHANNELS.list),

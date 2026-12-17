@@ -1,12 +1,12 @@
 import { createFileRouter } from './transfers/router.ts'
 import { isHostIdentity, type HostIdentity } from '../server/ssh/connection.ts'
-import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { MAX_BUFFER, MAX_SESSIONS, SSH_START_TIMEOUT, validateServerMessage, type SavedSshConnection, type SshOptions } from '../shared/terminal-protocol.ts'
 import { publicErrorMessage, type DesktopEvent } from '../shared/desktop-api.ts'
 import { desktopMessage, sessionId } from './security.ts'
 import { DEFAULT_SETTINGS, type Settings } from '../shared/settings.ts'
 import type { InputMessage } from '../shared/terminal-input.ts'
-import { sftpEvent, type SftpRequest, type SftpResult, type SftpProgress } from '../shared/sftp.ts'
+import { sftpEvent, type SftpRequest, type SftpResult, type Checkpoint, type SftpProgress } from '../shared/sftp.ts'
 import { remoteEvent, remoteRequest, type RemoteRequest, type RemoteResult } from '../shared/remote-ops.ts'
 
 export type RemoteOperation =
@@ -31,7 +31,7 @@ type Session = {
   remote?: { requestId: string; resolve: (result: RemoteResult) => void; reject: (error: Error) => void }
 }
 
-export function createDesktopSessions(spawn: () => SessionProcess, deliver: (owner: number, event: DesktopEvent) => void, resolveSsh?: (reference: SavedSshConnection) => SshOptions, preferences: () => Pick<Settings, 'maxSessions' | 'shell' | 'directory'> & Partial<Pick<Settings, 'fileMode'>> = () => DEFAULT_SETTINGS, progress: (owner: number, event: SftpProgress) => void = () => {}, spawnFile?: () => SessionProcess) {
+export function createDesktopSessions(spawn: () => SessionProcess, deliver: (owner: number, event: DesktopEvent) => void, resolveSsh?: (reference: SavedSshConnection) => SshOptions, preferences: () => Pick<Settings, 'maxSessions' | 'shell' | 'directory'> & Partial<Pick<Settings, 'fileMode'>> = () => DEFAULT_SETTINGS, progress: (owner: number, event: SftpProgress, checkpoint?: Checkpoint, publishing?: boolean) => void = () => {}, spawnFile?: () => SessionProcess) {
   const key = randomBytes(32)
   const version = (options: SshOptions) => createHmac('sha256', key).update(JSON.stringify(options)).digest('hex')
   const sessions = new Map<string, Session>()
@@ -42,6 +42,11 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
     workers.add(worker)
     worker.once('exit', () => workers.delete(worker))
     return worker
+  }
+  function target(current: Session) {
+    if (!current.ready || !current.saved || !current.pin) return undefined
+    const { host, port, username, assetId } = current.saved
+    return createHash('sha256').update(JSON.stringify([host, port, username, assetId, current.pin.fingerprint])).digest('hex')
   }
   const slots = new Set<string>()
   // Closing workers retain their slot until exit, including native resource teardown.
@@ -197,6 +202,8 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
       try { current.worker?.postMessage(message); return true }
       catch { fail(id, '终端传输已关闭。'); return false }
     },
+    target: (owner: number, id: string) => target(owned(owner, id)),
+    matching: (owner: number, identity: string) => [...sessions].find(([, current]) => current.owner === owner && target(current) === identity)?.[0],
     sftpAvailable: (owner: number, id: unknown) => {
       const current = owned(owner, id)
       if (!current.ssh || !current.ready || !current.worker) throw new Error('文件传输仅适用于已连接的 SSH 会话。')
@@ -210,13 +217,14 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
         const ssh = resolveSsh(current.saved)
         if (version(ssh) !== current.version) throw new Error('连接认证已变化，请重新连接终端。')
         return ssh
-      }, event => progress(owner, event), () => background.delete(id))
+      }, (event, checkpoint, publishing) => progress(owner, event, checkpoint, publishing), () => background.delete(id))
       return current.files.request({ ...operation, mode: preferences().fileMode ?? 'auto' }, taskId)
     },
     cancelSftp: (owner: number, id: unknown, taskId?: string, browseOnly = false) => {
       const current = typeof id === 'string' && background.get(id) || owned(owner, id)
       if (current.owner === owner) current.files?.cancel(taskId, browseOnly)
     },
+    pauseSftp: (owner: number, id: string, taskId: string) => owned(owner, id).files?.pause(taskId),
     canDetach: (owner: number, id: string) => owned(owner, id).files?.backgroundAllowed() ?? false,
     detach: (owner: number, id: string) => {
       const current = owned(owner, id)

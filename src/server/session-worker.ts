@@ -70,6 +70,10 @@ export function runSessionWorker(transport: WorkerTransport, knownHosts: KnownHo
       else send({ type: 'sftp-result', requestId: raw.requestId, error: '文件传输仅适用于已连接的 SSH 会话。' })
       return
     }
+    if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'sftp-pause') {
+      if ('requestId' in raw && typeof raw.requestId === 'string') ssh?.pauseSftp(raw.requestId)
+      return
+    }
     if (typeof raw === 'object' && raw !== null && 'type' in raw && raw.type === 'sftp-cancel') { if ('requestId' in raw && typeof raw.requestId === 'string') ssh?.cancelSftp(raw.requestId); return }
     if (remoteRequest(raw)) {
       if (ssh) ssh.remote(raw)

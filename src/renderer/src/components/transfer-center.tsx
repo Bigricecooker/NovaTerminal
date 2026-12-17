@@ -4,7 +4,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { formatFileSize } from '@shared/sftp'
 import { inProgress, type TaskSnapshot, type Transfer } from '@shared/transfers'
 
-const labels = { waiting: '准备中', running: '传输中', completed: '完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' }
+const labels = { publishing: '发布中', uncertain: '结果待核对', paused: '已暂停', pausing: '暂停中', waiting: '准备中', running: '传输中', completed: '完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' }
 
 export function TransferCenter() {
   const [snapshot, setSnapshot] = useState<TaskSnapshot>({ version: -1, tasks: [] })
@@ -28,6 +28,7 @@ export function TransferCenter() {
   return <section aria-label="传输中心" className="max-h-56 shrink-0 overflow-auto border-t bg-background text-xs">
     <div className="sticky top-0 flex flex-wrap items-center gap-2 bg-background px-3 py-1">
       <Button variant="ghost" size="sm" aria-expanded={open} onClick={() => setOpen(!open)}>传输中心 · {active.length} 项进行中</Button>
+      {snapshot.warning && <span role="alert">{snapshot.warning}</span>}
       {active.length > 0 && <span>{formatFileSize(speed)}/s</span>}
       {open && <>
         <NativeSelect aria-label="筛选主机" value={host} onChange={e => setHost(e.target.value)}>
@@ -51,13 +52,22 @@ export function TransferCenter() {
 }
 
 function TransferRow({ task }: { task: Transfer }) {
+  const [error, setError] = useState('')
+  const act = (action: 'pause' | 'resume' | 'retry') => {
+    setError('')
+    void window.novaTransfers?.[action](task.id).catch(() => setError('请连接原主机并确认文件路径。'))
+  }
   const eta = task.total !== null && task.speed > 0 ? Math.ceil((task.total - task.transferred) / task.speed) : null
   return <div className="flex items-center gap-3 border-t px-4 py-2 tabular-nums">
     <span className="min-w-0 flex-1 truncate" title={task.host}>{task.host}</span>
     <span className="min-w-0 flex-1 truncate" title={task.name}>{task.direction === 'upload' ? '上传' : '下载'} · {task.name}</span>
     <span>{formatFileSize(task.transferred)} / {task.total === null ? '—' : formatFileSize(task.total)}</span>
     <span className="max-w-48 truncate" title={task.error}>{task.error || labels[task.state]}</span>
-    {inProgress(task) && <>
+    {error && <span>{error}</span>}
+    {task.state === 'running' && <Button size="xs" variant="outline" onClick={() => act('pause')}>暂停</Button>}
+    {(task.state === 'paused' || task.state === 'interrupted') && <Button size="xs" variant="outline" onClick={() => act('resume')}>继续</Button>}
+    {task.state === 'failed' && <Button size="xs" variant="outline" onClick={() => act('retry')}>重试</Button>}
+    {inProgress(task) && task.state !== 'publishing' && <>
       <span>{formatFileSize(task.speed)}/s · {eta === null ? '—' : eta + ' 秒'}</span>
       <Button size="xs" variant="outline" onClick={() => void window.novaTransfers?.cancel(task.id)}>取消</Button>
     </>}

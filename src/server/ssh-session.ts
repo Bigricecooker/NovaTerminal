@@ -126,6 +126,7 @@ export function createSshSession(
       if (finished || !channel) { sendSftp({ type: 'sftp-result', requestId: request.requestId, error: 'SSH 会话尚未就绪或已关闭。' }); return }
       files.request(request)
     },
+    pauseSftp: files.pause,
     cancelSftp: files.cancel,
     remote: (request: RemoteRequest) => {
       if (finished || !channel) { sendRemote({ type: 'remote-result', requestId: request.requestId, error: 'SSH 会话尚未就绪或已关闭。' }); return }
