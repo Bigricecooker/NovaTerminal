@@ -77,6 +77,12 @@ export async function sftpFixture() {
           channel.attrs(id, { ...attrs(resource.path), ...nextFileStat })
           nextFileStat = undefined
         })
+        channel.on('MKDIR', (id, path) => {
+          const actual = pathOf(path)
+          if (files.has(actual) || directories.has(actual)) { channel.status(id, status.FAILURE); return }
+          directories.add(actual)
+          channel.status(id, status.OK)
+        })
         channel.on('OPENDIR', (id, path) => {
           const actual = pathOf(path)
           if (!directories.has(actual)) { channel.status(id, status.NO_SUCH_FILE); return }

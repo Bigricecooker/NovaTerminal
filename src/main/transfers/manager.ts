@@ -1,13 +1,13 @@
 import { readRecovery, writeRecovery, type Recovery } from './recovery.ts'
 import type { Settings } from '../../shared/settings.ts'
 import { randomUUID } from 'node:crypto'
-import { basename, posix } from 'node:path'
+import { basename, dirname, extname, join, posix } from 'node:path'
 import { publicErrorMessage } from '../../shared/desktop-api.ts'
 import { inProgress, type Transfer, type TaskSnapshot } from '../../shared/transfers.ts'
 import type { Checkpoint, SftpProgress } from '../../shared/sftp.ts'
 import type { createDesktopSessions } from '../sessions.ts'
 
-type Job = { target: string | undefined; recovered?: boolean; checkpoint?: Checkpoint; started: boolean; path: string; localPath: string; owner: number; task: Transfer; samples: { time: number; bytes: number }[] }
+type Job = { discard?: boolean; alternate?: string; target: string | undefined; recovered?: boolean; checkpoint?: Checkpoint; started: boolean; path: string; localPath: string; owner: number; task: Transfer; samples: { time: number; bytes: number }[] }
 type Sessions = Pick<ReturnType<typeof createDesktopSessions>, 'target' | 'matching' | 'sftp' | 'pauseSftp' | 'cancelSftp' | 'sftpAvailable'>
 
 export function createTransfers(sessions: Sessions, publish: (owner: number, event: TaskSnapshot) => void, settings: () => Settings,
@@ -82,10 +82,10 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
       const limit = task.direction === 'upload' ? limits.uploadLimit : limits.downloadLimit
       const failed = (error: unknown) => {
         const reason = publicErrorMessage(error, '文件传输中断，请核对文件状态。')
-        finish(job, reason === '已取消文件操作。' ? 'cancelled' : /会话已关闭|中断|断开/.test(reason) ? 'interrupted' : 'failed', reason)
+        finish(job, reason.includes('已存在') ? 'conflict' : reason === '已取消文件操作。' ? 'cancelled' : /会话已关闭|中断|断开/.test(reason) ? 'interrupted' : 'failed', reason)
       }
       try {
-        void sessions.sftp(owner, task.sessionId, { operation: task.direction, path, localPath, limit, managed: !!job.target, ...(job.checkpoint ? { resume: job.checkpoint, recover: !!job.recovered } : {}) }, task.id)
+        void sessions.sftp(owner, task.sessionId, { operation: task.direction, ...(job.discard ? { discard: true } : {}), ...(job.alternate ? { alternate: job.alternate } : {}), strict: !!task.batchId, path, localPath, limit, managed: !!job.target, ...(job.checkpoint ? { resume: job.checkpoint, recover: !!job.recovered } : {}) }, task.id)
           .then(result => {
             if (result.kind === 'paused') {
               job.checkpoint = result.checkpoint
@@ -102,12 +102,12 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
     canDetach(owner: number, sessionId: string) {
       return ![...jobs.values()].some(job => job.owner === owner && job.task.sessionId === sessionId && inProgress(job.task) && !job.started)
     },
-    submit(owner: number, sessionId: string, direction: Transfer['direction'], path: string, localPath: string) {
+    submit(owner: number, sessionId: string, direction: Transfer['direction'], path: string, localPath: string, batchId?: string) {
       const host = sessions.sftpAvailable(owner, sessionId)
       if (jobs.size >= 1000) throw new Error('传输记录已满，请先清除已结束记录。')
       const id = randomUUID()
       const task: Transfer = {
-        id, sessionId, host, direction, name: direction === 'upload' ? basename(localPath) : posix.basename(path),
+        ...(batchId ? { batchId } : {}), id, sessionId, host, direction, name: direction === 'upload' ? basename(localPath) : posix.basename(path),
         state: 'waiting', sequence: 1, transferred: 0, total: null, speed: 0,
       }
       jobs.set(id, { task, owner, target: sessions.target(owner, sessionId), samples: [], started: false, path, localPath })
@@ -135,11 +135,22 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
       task.sequence++
       notify(owner)
     },
-    async action(owner: number, id: unknown, action: 'pause' | 'resume' | 'retry') {
+    async action(owner: number, id: unknown, action: 'pause' | 'resume' | 'retry' | 'keep' | 'skip') {
       const job = typeof id === 'string' && jobs.get(id)
       if (!job || job.owner !== owner) return
       const { task } = job
-      if (action === 'pause' && task.state === 'running') {
+      if (action === 'skip' && task.state === 'conflict') {
+        task.state = 'skipped'
+        delete task.error
+      } else if (action === 'keep' && task.state === 'conflict' && !job.checkpoint) {
+        const extension = extname(task.name)
+        task.name = basename(task.name, extension) + '-' + randomUUID().slice(0, 8) + extension
+        if (task.direction === 'upload') job.alternate = task.name
+        else job.localPath = join(dirname(job.localPath), task.name)
+        task.state = 'waiting'
+        delete task.error
+        schedule()
+      } else if (action === 'pause' && task.state === 'running') {
         sessions.pauseSftp(owner, task.sessionId, task.id)
         task.state = 'pausing'
       } else if ((action === 'resume' && (task.state === 'paused' || task.state === 'interrupted')) || (action === 'retry' && task.state === 'failed')) {
@@ -162,7 +173,14 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
     },
     cancel(owner: number, id: unknown) {
       const job = typeof id === 'string' && jobs.get(id)
-      if (!job || job.owner !== owner || !inProgress(job.task)) return
+      if (!job || job.owner !== owner) return
+      if (job.task.state === 'paused') {
+        job.discard = true
+        job.task.state = 'waiting'
+        schedule()
+        return
+      }
+      if (!inProgress(job.task)) return
       if (job.task.state === 'publishing') return
       if (job.started) sessions.cancelSftp(owner, job.task.sessionId, job.task.id)
       else finish(job, 'cancelled', '已取消文件操作。')

@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open, link, lstat, unlink } from 'node:fs/promises'
+import { open, link, lstat, unlink, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, posix } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { Client, SFTPWrapper, FileEntryWithStats } from 'ssh2'
@@ -59,6 +59,17 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
       const channel = sftp
       channel.on('error', () => abort.abort(new SftpOperationError('SFTP 通道异常，请重试。')))
       channel.on('close', () => abort.abort(new SftpOperationError('SFTP 通道已关闭，请重试。')))
+      if (request.operation === 'mkdir') {
+        const path = request.path
+        const parent = await call<string>(cb => channel.realpath(posix.dirname(path), cb))
+        if (parent !== posix.dirname(path) || !remoteName(posix.basename(path))) throw new SftpOperationError('远端目录路径已变化。')
+        await call<void>(cb => channel.mkdir(path, { mode: 0o700 }, cb))
+        return { kind: 'directory', path, entries: [] }
+      }
+      if (request.operation === 'list' && request.strict) {
+        const stat = await call<import('ssh2').Stats>(cb => channel.lstat(request.path, cb))
+        if (!stat.isDirectory()) throw new SftpOperationError('仅支持普通目录。')
+      }
       if (request.operation === 'list') {
         const path = await call<string>((callback) => channel.realpath(request.path, callback))
         if (!remotePath(path)) throw new SftpOperationError('远端目录路径无效。')
@@ -90,6 +101,7 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
       }
       const localPath = request.localPath
       if (!localPath || !isAbsolute(localPath)) throw new SftpOperationError('本地文件路径无效。')
+      if (request.strict && await realpath(dirname(localPath)) !== dirname(localPath)) throw new SftpOperationError('本地目录已变化。')
       const token = request.resume?.token ?? randomUUID()
       let offset = request.resume?.offset ?? 0
       let transferred = offset
@@ -143,10 +155,10 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
       let total: number
       let name: string
       if (request.operation === 'upload') {
-        name = basename(localPath)
+        name = request.alternate ?? basename(localPath)
         if (!remoteName(name)) throw new SftpOperationError('文件名不支持上传。')
         const directory = await call<string>((callback) => channel.realpath(request.path, callback))
-        if (!remotePath(directory)) throw new SftpOperationError('远端目录路径无效。')
+        if (!remotePath(directory) || request.strict && directory !== request.path) throw new SftpOperationError('远端目录路径无效。')
         const destination = posix.join(directory, name)
         const exists = await call<boolean>((callback) => channel.lstat(destination, (error) => {
           if (!error) callback(null, true)
@@ -173,6 +185,10 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
             await verify(file, handle, source, partial.size)
           }
           temporary = temp; remoteTemporary = true
+          if (request.discard) {
+            await call<void>(cb => channel.close(handle, cb))
+            throw new SftpOperationError('已取消文件操作。')
+          }
           await finishTransfer(pipeline(file.createReadStream({ start: offset, highWaterMark: 65_536, autoClose: true }), meter(total, source), channel.createWriteStream(temp, { handle, start: offset, autoClose: true, highWaterMark: 65_536 }), { signal }))
           signal.throwIfAborted()
           const written = await call<import('ssh2').Stats>(cb => channel.lstat(temp, cb))
@@ -208,6 +224,7 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
           source = createHash('sha256').update(JSON.stringify([request.path, info.size, info.mtime, partial.dev, partial.ino])).digest('hex')
           await verify(file, handle, source, partial.size)
           temporary = temp
+          if (request.discard) throw new SftpOperationError('已取消文件操作。')
           await finishTransfer(pipeline(channel.createReadStream(request.path, { handle, start: offset, highWaterMark: 65_536 }), meter(total, source), file.createWriteStream({ start: offset, autoClose: true, highWaterMark: 65_536 }), { signal }))
         } finally { await file.close() }
         signal.throwIfAborted()

@@ -19,6 +19,8 @@ function publicFailure(error: unknown, fallback: string): never {
 import { TASK_CHANNELS, type TasksApi, type TaskSnapshot } from '../shared/transfers.ts'
 
 const tasks: TasksApi = {
+  keep: id => ipcRenderer.invoke(TASK_CHANNELS.keep, id),
+  skip: id => ipcRenderer.invoke(TASK_CHANNELS.skip, id),
   pause: id => ipcRenderer.invoke(TASK_CHANNELS.pause, id),
   resume: id => ipcRenderer.invoke(TASK_CHANNELS.resume, id),
   retry: id => ipcRenderer.invoke(TASK_CHANNELS.retry, id),
@@ -36,6 +38,7 @@ const tasks: TasksApi = {
 contextBridge.exposeInMainWorld('novaTransfers', tasks)
 
 const sftpApi: DesktopSftpApi = {
+  folder: (id, direction, path) => ipcRenderer.invoke(SFTP_CHANNELS.folder, id, direction, path).catch((error: unknown) => publicFailure(error, '目录传输失败。')),
   list: (id, path) => remotePath(path) ? ipcRenderer.invoke(SFTP_CHANNELS.list, id, path).catch((error: unknown) => publicFailure(error, '无法读取远端目录。')) : Promise.reject(new Error('远端目录路径无效。')),
   upload: (id, path) => remotePath(path) ? ipcRenderer.invoke(SFTP_CHANNELS.upload, id, path).catch((error: unknown) => publicFailure(error, '上传失败，请检查权限和目标文件。')) : Promise.reject(new Error('远端目录路径无效。')),
   download: (id, path) => remotePath(path) ? ipcRenderer.invoke(SFTP_CHANNELS.download, id, path).catch((error: unknown) => publicFailure(error, '下载失败，请检查权限和目标文件。')) : Promise.reject(new Error('远端文件路径无效。')),

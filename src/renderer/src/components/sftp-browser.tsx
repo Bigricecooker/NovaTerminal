@@ -66,6 +66,10 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
     setBusy(true); setError(''); setMessage(operation === 'list' ? '正在读取目录…' : '正在选择文件…'); setProgress(null)
     try {
       const submitted = await api[operation](sessionId, target)
+      if (submitted && 'taskIds' in submitted) {
+        if (mounted.current) setMessage(`已提交 ${submitted.taskIds.length} 个文件，请在传输中心查看。`)
+        return
+      }
       if (submitted && 'taskId' in submitted) currentTask.current = submitted.taskId
       const result = submitted && 'taskId' in submitted ? await observeTask(submitted.taskId, controller.signal) : submitted
       if (!mounted.current || discarded()) return
@@ -127,6 +131,16 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
     if (enabled) setAttemptedPath(null)
     else followVersion.current += 1
   }
+  const folder = async (direction: 'upload' | 'download', path: string) => {
+    setBusy(true)
+    setMessage('正在处理目录…')
+    setError('')
+    try {
+      const result = await window.novaSftp?.folder(sessionId, direction, path)
+      setMessage(result ? `已提交 ${result.count} 个文件，跳过 ${result.skipped} 项。` : '已取消目录选择。')
+    } catch (failure) { setError(failure instanceof Error ? failure.message : '目录传输失败。'); setMessage('') }
+    finally { setBusy(false) }
+  }
   const browse = (target: string) => { setFollowing(false); void perform('list', target) }
   const refresh = () => { if (follow) onSyncDirectory?.(); void perform('list', followPath ?? directory?.path ?? '.') }
   const cancel = () => { void (currentTask.current ? window.novaTransfers?.cancel(currentTask.current) : window.novaSftp?.cancel(sessionId))?.catch((failure: unknown) => { if (mounted.current) setError(failure instanceof Error ? failure.message : '无法取消文件操作。') }) }
@@ -161,6 +175,8 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
           <UploadIcon data-icon="inline-start" />
           上传
         </Button>
+        <Button size="icon-xs" variant="ghost" aria-label="上传目录" title="上传目录" disabled={!canTransfer}
+          onClick={() => { if (directory) void folder('upload', directory.path) }}><FolderIcon /></Button>
         <Button size="icon-xs" variant="ghost" aria-label="关闭文件传输" title="关闭文件传输" onClick={onClose}>
           <XIcon />
         </Button>
@@ -253,7 +269,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
             {visibleEntries.map((entry) => (
               <li key={entry.name} className="min-w-0">
                 {entry.kind === 'directory' ? (
-                  <button
+                  <div className="flex items-center pr-3"><button
                     type="button"
                     className="flex min-h-9 w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
                     aria-label={`打开目录 ${entry.name}`}
@@ -265,6 +281,9 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
                     <span className="min-w-0 flex-1 truncate font-medium">{entry.name}</span>
                     <span className="shrink-0 text-xs text-muted-foreground">目录</span>
                   </button>
+                    <Button variant="ghost" size="icon-xs" aria-label={`下载目录 ${entry.name}`} title="下载目录" disabled={!canTransfer}
+                      onClick={() => void folder('download', `${directory.path === '/' ? '' : directory.path}/${entry.name}`)}><DownloadIcon /></Button>
+                  </div>
                 ) : (
                   <div className="flex min-h-9 min-w-0 items-center gap-2 px-3 py-1.5 transition-colors hover:bg-muted/40">
                     <FileIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

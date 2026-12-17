@@ -221,6 +221,22 @@ app.once('browser-window-created', (_event, window) => {
         await wait(state + '.then(v => v === "running")')
         return { state, output }
       }
+      const tree = path.join(process.env.NOVA_TEST_PROFILE, 'tree')
+      const outputRoot = path.join(process.env.NOVA_TEST_PROFILE, 'out')
+      await fs.mkdir(path.join(tree, '目录'), { recursive: true })
+      await fs.mkdir(outputRoot)
+      await fs.writeFile(path.join(tree, '目录', '测试 data.bin'), content)
+      const folder = async (direction, source, target) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [source] })
+        const result = await evaluate(`window.novaSftp.folder(window.__events.find(e => e.message?.type === "ready").id, '${direction}', '${target}')`)
+        assert.equal(result.count, 1)
+        await wait('window.novaTransfers.list().then(s => s.tasks.at(-1)?.state === "completed")')
+      }
+      remote.slow(false)
+      await folder('upload', tree, '/home/test')
+      await folder('download', outputRoot, '/home/test/tree')
+      assert.deepEqual(await fs.readFile(path.join(outputRoot, 'tree', '目录', '测试 data.bin')), content)
+      remote.slow(true)
       const paused = await startSlow('pause.bin')
       const pauseId = await evaluate('window.novaTransfers.list().then(s => s.tasks.find(t => t.state === "running").id)')
       await evaluate(`window.novaTransfers.pause('${pauseId}')`)

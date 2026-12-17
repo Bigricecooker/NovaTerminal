@@ -4,7 +4,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { formatFileSize } from '@shared/sftp'
 import { inProgress, type TaskSnapshot, type Transfer } from '@shared/transfers'
 
-const labels = { publishing: '发布中', uncertain: '结果待核对', paused: '已暂停', pausing: '暂停中', waiting: '准备中', running: '传输中', completed: '完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' }
+const labels = { skipped: '已跳过', conflict: '重名', publishing: '发布中', uncertain: '结果待核对', paused: '已暂停', pausing: '暂停中', waiting: '准备中', running: '传输中', completed: '完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' }
 
 export function TransferCenter() {
   const [snapshot, setSnapshot] = useState<TaskSnapshot>({ version: -1, tasks: [] })
@@ -53,7 +53,7 @@ export function TransferCenter() {
 
 function TransferRow({ task }: { task: Transfer }) {
   const [error, setError] = useState('')
-  const act = (action: 'pause' | 'resume' | 'retry') => {
+  const act = (action: 'pause' | 'resume' | 'retry' | 'keep' | 'skip') => {
     setError('')
     void window.novaTransfers?.[action](task.id).catch(() => setError('请连接原主机并确认文件路径。'))
   }
@@ -64,6 +64,11 @@ function TransferRow({ task }: { task: Transfer }) {
     <span>{formatFileSize(task.transferred)} / {task.total === null ? '—' : formatFileSize(task.total)}</span>
     <span className="max-w-48 truncate" title={task.error}>{task.error || labels[task.state]}</span>
     {error && <span>{error}</span>}
+    {task.state === 'conflict' && <>
+      <Button size="xs" variant="outline" onClick={() => act('skip')}>跳过</Button>
+      <Button size="xs" variant="outline" onClick={() => act('keep')}>保留两份</Button>
+    </>}
+    {task.state === 'paused' && <Button size="xs" variant="outline" onClick={() => void window.novaTransfers?.cancel(task.id)}>取消</Button>}
     {task.state === 'running' && <Button size="xs" variant="outline" onClick={() => act('pause')}>暂停</Button>}
     {(task.state === 'paused' || task.state === 'interrupted') && <Button size="xs" variant="outline" onClick={() => act('resume')}>继续</Button>}
     {task.state === 'failed' && <Button size="xs" variant="outline" onClick={() => act('retry')}>重试</Button>}

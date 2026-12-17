@@ -9,6 +9,7 @@ import { DESKTOP_CHANNELS, WINDOW_CHANNELS, DIRECTORY_CHANNEL, CREDENTIAL_CHANNE
 import { createCredentialStore, readPrivateKeyFile } from './credential-store.ts'
 import { credentialId, parseLocalDirectory, parseSshCredentialInput } from '../shared/terminal-protocol.ts'
 import { APP_URL, DEV_URL, assetPath, trustedFrame, windowAction } from './security.ts'
+import { planDirectory } from './transfers/directory.ts'
 import { createTransfers } from './transfers/manager.ts'
 import { TASK_CHANNELS, inProgress } from '../shared/transfers.ts'
 import { createDesktopSessions } from './sessions.ts'
@@ -245,7 +246,7 @@ if (primaryInstance) void app.whenReady().then(async () => {
       return new Response(response.body, { status: response.status, headers })
     } catch { return new Response(null, { status: 404 }) }
   })
-  for (const action of ['pause', 'resume', 'retry'] as const) {
+  for (const action of ['pause', 'resume', 'retry', 'keep', 'skip'] as const) {
     ipcMain.handle(TASK_CHANNELS[action], (event, id: unknown) => transfers.action(authorize(event), id, action))
   }
   ipcMain.handle(TASK_CHANNELS.closing, (event, id: unknown) => {
@@ -261,6 +262,26 @@ if (primaryInstance) void app.whenReady().then(async () => {
   ipcMain.handle(TASK_CHANNELS.clear, event => transfers.clear(authorize(event)))
   ipcMain.handle(TASK_CHANNELS.cancel, (event, id: unknown) => transfers.cancel(authorize(event), id))
   let pickingSftpFile = false
+  ipcMain.handle(SFTP_CHANNELS.folder, async (event, id: unknown, direction: unknown, path: unknown) => {
+    const owner = authorize(event)
+    const current = window
+    if (!current || pickingSftpFile || typeof id !== 'string' || !remotePath(path) || (direction !== 'upload' && direction !== 'download')) throw new Error('目录传输请求无效。')
+    sessions.sftpAvailable(owner, id)
+    pickingSftpFile = true
+    try {
+      const result = await dialog.showOpenDialog(current, { title: direction === 'upload' ? '选择要上传的目录' : '选择下载位置', properties: ['openDirectory'] })
+      const selected = result.filePaths[0]
+      if (result.canceled || !selected || current !== window) return null
+      authorize(event)
+      const plan = await planDirectory(direction, selected, path, request => sessions.sftp(owner, id, request), transfers.capacity())
+      authorize(event)
+      if (plan.files.length > transfers.capacity()) throw new Error('传输队列已满。')
+      const batch = randomUUID()
+      for (const file of plan.files) transfers.submit(owner, id, direction, file.path, file.localPath, batch)
+      return { count: plan.files.length, skipped: plan.skipped }
+    } catch { throw new Error('目录传输未完成，请检查路径、重名、权限和 1000 项上限。已创建的目录可能保留。') }
+    finally { pickingSftpFile = false }
+  })
   ipcMain.handle(SFTP_CHANNELS.list, (event, id: unknown, path: unknown) => {
     const owner = authorize(event)
     if (!remotePath(path)) throw new Error('远端目录路径无效。')
@@ -293,8 +314,16 @@ if (primaryInstance) void app.whenReady().then(async () => {
     try {
       let localPath: string | undefined
       if (operation === 'upload') {
-        const chosen = await dialog.showOpenDialog(current, { title: '上传文件', properties: ['openFile'] })
+        const chosen = await dialog.showOpenDialog(current, { title: '上传文件', properties: ['openFile', 'multiSelections'] })
         if (chosen.canceled) return null
+        if (chosen.filePaths.length > 1) {
+          authorize(event)
+          if (current !== window || typeof id !== 'string' || chosen.filePaths.length > transfers.capacity()
+            || chosen.filePaths.some(file => !remoteName(basename(file)))) throw new Error('文件名无效或超出队列容量。')
+          const batch = randomUUID()
+          const tasks = chosen.filePaths.map(file => transfers.submit(owner, id, operation, path, file, batch))
+          return { taskIds: tasks.map(task => task.taskId) }
+        }
         localPath = chosen.filePaths[0]
         if (!localPath || !remoteName(basename(localPath))) throw new Error('文件名不支持上传。')
       } else {
