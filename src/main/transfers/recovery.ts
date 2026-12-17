@@ -1,10 +1,11 @@
 import { readFileSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { atomicWrite } from '../settings-store.ts'
-import { checkpoint, remotePath, type Checkpoint } from '../../shared/sftp.ts'
+import { checkpoint, remoteName, remotePath, type Checkpoint } from '../../shared/sftp.ts'
 import { record } from '../../shared/settings.ts'
 
 export type Recovery = {
+  alternate?: string; batchId?: string
   id: string; host: string; target: string; direction: 'upload' | 'download'
   localPath: string; path: string; checkpoint: Checkpoint; publishing: boolean
 }
@@ -12,6 +13,8 @@ export type Recovery = {
 const maxBytes = 16 * 1024 * 1024
 function valid(value: unknown): value is Recovery {
   return record(value) && typeof value.id === 'string' && /^[0-9a-f-]{36}$/.test(value.id)
+    && (value.alternate === undefined || value.direction === 'upload' && remoteName(value.alternate))
+    && (value.batchId === undefined || typeof value.batchId === 'string' && /^[a-f0-9-]{36}$/.test(value.batchId))
     && typeof value.target === 'string' && /^[a-f0-9]{64}$/.test(value.target) && remotePath(value.host)
     && (value.direction === 'upload' || value.direction === 'download') && typeof value.publishing === 'boolean'
     && remotePath(value.localPath) && isAbsolute(value.localPath) && remotePath(value.path) && value.path.startsWith('/')

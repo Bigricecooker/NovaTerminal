@@ -18,9 +18,11 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
   function persist() {
     if (!writable) return
     const records: Recovery[] = []
-    for (const { task, target, checkpoint, path, localPath } of jobs.values()) {
+    for (const { task, target, checkpoint, path, localPath, alternate } of jobs.values()) {
       if (!target || !checkpoint || task.state === 'completed' || task.state === 'cancelled') continue
-      records.push({ id: task.id, host: task.host, target, direction: task.direction, localPath, path, checkpoint,
+      records.push({
+        ...(alternate ? { alternate } : {}), ...(task.batchId ? { batchId: task.batchId } : {}),
+        id: task.id, host: task.host, target, direction: task.direction, localPath, path, checkpoint,
         publishing: task.state === 'publishing' || task.state === 'uncertain' })
     }
     try { writeRecovery(recoveryPath(), records) } catch { writable = false }
@@ -30,20 +32,23 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
       for (const entry of readRecovery(recoveryPath())) {
         const { id, direction, path, localPath, checkpoint, target } = entry
         const task: Transfer = {
-          id, direction, sessionId: '', host: entry.host, sequence: 1, speed: 0,
-          name: direction === 'upload' ? basename(localPath) : posix.basename(path),
+          ...(entry.batchId ? { batchId: entry.batchId } : {}), id, direction, sessionId: '', host: entry.host, sequence: 1, speed: 0,
+          name: direction === 'upload' ? entry.alternate ?? basename(localPath) : posix.basename(path),
           state: entry.publishing ? 'uncertain' : 'interrupted', transferred: checkpoint.offset, total: checkpoint.total,
         }
-        jobs.set(id, { task, owner, target, path, localPath, checkpoint, recovered: true, started: false, samples: [] })
+        jobs.set(id, { ...(entry.alternate ? { alternate: entry.alternate } : {}), task, owner, target, path, localPath, checkpoint, recovered: true, started: false, samples: [] })
       }
     } catch { writable = false }
   }
   const list = (owner: number): TaskSnapshot => ({
     version, warning: writable ? '' : '恢复记录不可用，本次任务无法保证重启后恢复。', tasks: [...jobs.values()].filter(job => job.owner === owner).map(job => ({ ...job.task })),
   })
+  const scheduled = new Set<number>()
   function notify(owner: number) {
     version++
-    publish(owner, list(owner))
+    if (scheduled.has(owner)) return
+    scheduled.add(owner)
+    queueMicrotask(() => { scheduled.delete(owner); publish(owner, list(owner)) })
   }
   function finish(job: Job, state: Transfer['state'], error?: string) {
     if (jobs.get(job.task.id) !== job || !inProgress(job.task)) return
@@ -51,7 +56,9 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
       state = 'uncertain'
       error = '发布结果待核对，请检查目标文件。'
     }
+    if (state === 'interrupted' && !job.checkpoint) state = 'failed'
     if (state === 'interrupted') job.recovered = true
+    if (state === 'failed' && !error?.includes('已停止续传')) delete job.checkpoint
     Object.assign(job.task, { state, error, speed: 0 })
     job.task.sequence++
     persist()
@@ -82,10 +89,18 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
       const limit = task.direction === 'upload' ? limits.uploadLimit : limits.downloadLimit
       const failed = (error: unknown) => {
         const reason = publicErrorMessage(error, '文件传输中断，请核对文件状态。')
-        finish(job, reason.includes('已存在') ? 'conflict' : reason === '已取消文件操作。' ? 'cancelled' : /会话已关闭|中断|断开/.test(reason) ? 'interrupted' : 'failed', reason)
+        const state = reason.includes('已存在') ? 'conflict'
+          : reason === '已取消文件操作。' ? 'cancelled'
+          : /会话已关闭|中断|断开|通道已关闭|通道异常|操作超时/.test(reason) ? 'interrupted' : 'failed'
+        finish(job, state, reason)
       }
       try {
-        void sessions.sftp(owner, task.sessionId, { operation: task.direction, ...(job.discard ? { discard: true } : {}), ...(job.alternate ? { alternate: job.alternate } : {}), strict: !!task.batchId, path, localPath, limit, managed: !!job.target, ...(job.checkpoint ? { resume: job.checkpoint, recover: !!job.recovered } : {}) }, task.id)
+        void sessions.sftp(owner, task.sessionId, {
+          operation: task.direction, path, localPath, limit, strict: !!task.batchId, managed: !!job.target,
+          ...(job.discard ? { discard: true } : {}),
+          ...(job.alternate ? { alternate: job.alternate } : {}),
+          ...(job.checkpoint ? { resume: job.checkpoint, recover: !!job.recovered } : {}),
+        }, task.id)
           .then(result => {
             if (result.kind === 'paused') {
               job.checkpoint = result.checkpoint
@@ -98,6 +113,11 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
   }
   return {
     list, restore,
+    location(owner: number, id: unknown) {
+      const job = typeof id === 'string' && jobs.get(id)
+      if (job && job.owner === owner && job.task.state === 'completed') return job.localPath
+      return undefined
+    },
     capacity: () => 1000 - jobs.size,
     canDetach(owner: number, sessionId: string) {
       return ![...jobs.values()].some(job => job.owner === owner && job.task.sessionId === sessionId && inProgress(job.task) && !job.started)
@@ -155,7 +175,7 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
         task.state = 'pausing'
       } else if ((action === 'resume' && (task.state === 'paused' || task.state === 'interrupted')) || (action === 'retry' && task.state === 'failed')) {
         if (job.target) {
-          const matched = sessions.matching(owner, job.target)
+          const matched = sessions.matching(owner, job.target, task.sessionId)
           if (!matched) throw new Error('请先重新连接原主机。')
           if (job.recovered || matched !== task.sessionId) {
             const sequence = task.sequence
@@ -175,6 +195,13 @@ export function createTransfers(sessions: Sessions, publish: (owner: number, eve
       const job = typeof id === 'string' && jobs.get(id)
       if (!job || job.owner !== owner) return
       if (job.task.state === 'paused') {
+        if (job.target && sessions.matching(owner, job.target, job.task.sessionId) !== job.task.sessionId) {
+          job.task.state = 'interrupted'
+          job.recovered = true
+          job.task.error = '原会话已关闭，请重新连接后核对临时文件。'
+          notify(owner)
+          return
+        }
         job.discard = true
         job.task.state = 'waiting'
         schedule()

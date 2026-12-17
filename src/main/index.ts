@@ -259,6 +259,10 @@ if (primaryInstance) void app.whenReady().then(async () => {
     return typeof id === 'string' && transfers.canDetach(owner, id) && sessions.detach(owner, id)
   })
   ipcMain.handle(TASK_CHANNELS.list, event => transfers.list(authorize(event)))
+  ipcMain.handle(TASK_CHANNELS.reveal, (event, id: unknown) => {
+    const path = transfers.location(authorize(event), id)
+    if (path) shell.showItemInFolder(path)
+  })
   ipcMain.handle(TASK_CHANNELS.clear, event => transfers.clear(authorize(event)))
   ipcMain.handle(TASK_CHANNELS.cancel, (event, id: unknown) => transfers.cancel(authorize(event), id))
   let pickingSftpFile = false

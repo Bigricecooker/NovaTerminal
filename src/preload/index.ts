@@ -21,6 +21,7 @@ import { TASK_CHANNELS, type TasksApi, type TaskSnapshot } from '../shared/trans
 const tasks: TasksApi = {
   keep: id => ipcRenderer.invoke(TASK_CHANNELS.keep, id),
   skip: id => ipcRenderer.invoke(TASK_CHANNELS.skip, id),
+  reveal: id => ipcRenderer.invoke(TASK_CHANNELS.reveal, id),
   pause: id => ipcRenderer.invoke(TASK_CHANNELS.pause, id),
   resume: id => ipcRenderer.invoke(TASK_CHANNELS.resume, id),
   retry: id => ipcRenderer.invoke(TASK_CHANNELS.retry, id),

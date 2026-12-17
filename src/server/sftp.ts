@@ -173,7 +173,7 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
           if (!info.isFile() || !Number.isSafeInteger(info.size)) throw new SftpOperationError('只支持传输普通文件。')
           total = info.size
           const temp = posix.join(directory, `.novaterminal-${token}.part`)
-          const source = createHash('sha256').update(JSON.stringify([directory, info.dev, info.ino, info.size, info.mtimeMs])).digest('hex')
+          const source = createHash('sha256').update(JSON.stringify([destination, info.dev, info.ino, info.size, info.mtimeMs])).digest('hex')
           if (request.resume) {
             const partial = await call<import('ssh2').Stats>(cb => channel.lstat(temp, cb))
             if (!partial.isFile() || (!request.recover && partial.size !== offset)) throw mismatch()
@@ -221,7 +221,7 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
         try {
           const partial = await file.stat()
           if (!partial.isFile() || partial.nlink !== 1) throw mismatch()
-          source = createHash('sha256').update(JSON.stringify([request.path, info.size, info.mtime, partial.dev, partial.ino])).digest('hex')
+          source = createHash('sha256').update(JSON.stringify([request.path, localPath, info.size, info.mtime, partial.dev, partial.ino])).digest('hex')
           await verify(file, handle, source, partial.size)
           temporary = temp
           if (request.discard) throw new SftpOperationError('已取消文件操作。')
@@ -229,7 +229,11 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
         } finally { await file.close() }
         signal.throwIfAborted()
         const written = await lstat(temp)
-        if (!written.isFile() || written.size !== transferred) throw mismatch()
+        const currentSource = createHash('sha256').update(JSON.stringify([request.path, localPath, info.size, info.mtime, written.dev, written.ino])).digest('hex')
+        if (!written.isFile() || written.size !== transferred || written.nlink !== 1 || source !== currentSource) {
+          temporary = undefined
+          throw mismatch()
+        }
         if (pause && transferred < total) return paused(source, written.size)
         publish()
         await link(temp, localPath).catch((error: unknown) => {
@@ -243,7 +247,7 @@ export function createSftpOperations(client: Client, send: (event: SftpEvent) =>
       clearTimeout(idle)
       const interrupted = signal.aborted && signal.reason instanceof SftpOperationError
         && /会话已关闭|通道异常|通道已关闭|超时/.test(signal.reason.message)
-      if (temporary && (!interrupted || !request.managed)) {
+      if (temporary && (!interrupted || !request.managed) && !(publishing && remoteTemporary && signal.aborted)) {
         if (remoteTemporary && sftp) {
           const channel = sftp, temp = temporary
           await Promise.race([new Promise<void>((resolve) => channel.unlink(temp, () => resolve())), new Promise<void>((resolve) => { const timer = setTimeout(resolve, 1_000); timer.unref() })])

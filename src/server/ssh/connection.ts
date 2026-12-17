@@ -7,7 +7,7 @@ export type HostIdentity = { algorithm: string; fingerprint: string }
 
 export function connectSsh(
   client: Client, options: SshOptions, knownHosts: KnownHosts,
-  send: (message: ServerMessage) => void, fail: (message: string, reason?: 'handshake-timeout') => void,
+  send: (message: ServerMessage) => void, fail: (message: string, reason?: 'handshake-timeout' | 'connection-limit') => void,
   ready: (identity: HostIdentity, reusable: boolean) => void,
   pin?: HostIdentity,
 ) {
@@ -79,6 +79,11 @@ export function connectSsh(
     fail(interactiveError)
   })
   client.on('error', (error: Error & { level?: string }) => {
+    // SSH_DISCONNECT_TOO_MANY_CONNECTIONS. Never infer this from server text.
+    if (pin && !started && 'code' in error && error.code === 12) {
+      fail('服务器限制额外连接。', 'connection-limit')
+      return
+    }
     fail(error.level === 'client-authentication'
       ? 'SSH 认证失败，请检查用户名、密码或私钥。'
       : 'SSH 连接失败，请检查主机、端口、网络及服务器配置。')
@@ -94,6 +99,10 @@ export function connectSsh(
 
   function clearSecrets() {
     keyboardPassword = undefined
+    // ssh2 copies credentials from ConnectConfig into its own runtime config.
+    if ('config' in client && client.config && typeof client.config === 'object') {
+      for (const key of ['password', 'privateKey', 'passphrase']) Reflect.deleteProperty(client.config, key)
+    }
     delete config.password
     delete config.privateKey
     delete config.passphrase

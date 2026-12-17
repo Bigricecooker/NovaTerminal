@@ -1,4 +1,4 @@
-export const TASK_CHANNELS = { keep: 'tasks:keep', skip: 'tasks:skip', pause: 'tasks:pause', resume: 'tasks:resume', retry: 'tasks:retry', detach: 'tasks:detach', closing: 'tasks:closing', list: 'tasks:list', change: 'tasks:change', cancel: 'tasks:cancel', clear: 'tasks:clear' } as const
+export const TASK_CHANNELS = { keep: 'tasks:keep', skip: 'tasks:skip', reveal: 'tasks:reveal', pause: 'tasks:pause', resume: 'tasks:resume', retry: 'tasks:retry', detach: 'tasks:detach', closing: 'tasks:closing', list: 'tasks:list', change: 'tasks:change', cancel: 'tasks:cancel', clear: 'tasks:clear' } as const
 
 export type Transfer = {
   batchId?: string; id: string; sessionId: string; host: string; name: string; direction: 'upload' | 'download'
@@ -9,6 +9,7 @@ export type TaskSnapshot = { warning?: string; version: number; tasks: Transfer[
 export type TasksApi = {
   keep: (id: string) => Promise<void>
   skip: (id: string) => Promise<void>
+  reveal: (id: string) => Promise<void>
   pause: (id: string) => Promise<void>
   resume: (id: string) => Promise<void>
   retry: (id: string) => Promise<void>

@@ -37,6 +37,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
   const [filter, setFilter] = useState('')
   const [follow, setFollow] = useState(true)
   const [attemptedPath, setAttemptedPath] = useState<string | null>(null)
+  const [tracking, setTracking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -59,6 +60,10 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
     const api = window.novaSftp
     const discarded = () => version !== undefined && version !== followVersion.current
     if (!api || running.current || discarded()) return
+    observer.current?.abort()
+    observer.current = null
+    currentTask.current = null
+    setTracking(false)
     running.current = true
     const controller = new AbortController()
     if (operation !== 'list') observer.current = controller
@@ -70,9 +75,15 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
         if (mounted.current) setMessage(`已提交 ${submitted.taskIds.length} 个文件，请在传输中心查看。`)
         return
       }
-      if (submitted && 'taskId' in submitted) currentTask.current = submitted.taskId
+      if (submitted && 'taskId' in submitted && !controller.signal.aborted) {
+        currentTask.current = submitted.taskId
+        running.current = false
+        setTracking(true)
+        setBusy(false)
+        setMessage('已提交传输，可在传输中心查看。')
+      }
       const result = submitted && 'taskId' in submitted ? await observeTask(submitted.taskId, controller.signal) : submitted
-      if (!mounted.current || discarded()) return
+      if (!mounted.current || controller.signal.aborted || discarded()) return
       if (result?.kind === 'paused') return
       if (result?.kind === 'directory') {
         if (directoryPath.current !== result.path) setFilter('')
@@ -83,6 +94,8 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
       } else {
         setMessage(result ? `${operation === 'upload' ? '上传' : '下载'}完成：${result.name}` : '已取消文件选择。')
         if (result && operation === 'upload') {
+          running.current = true
+          setBusy(true)
           try {
             const listing = await api.list(sessionId, target)
             if (mounted.current && listing.kind === 'directory') {
@@ -95,15 +108,18 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
         }
       }
     } catch (failure) {
-      if (mounted.current && !discarded()) { setMessage(''); setError(failure instanceof Error ? failure.message : '文件操作失败，请重试。') }
+      if (mounted.current && !controller.signal.aborted && !discarded()) { setMessage(''); setError(failure instanceof Error ? failure.message : '文件操作失败，请重试。') }
     } finally {
-      currentTask.current = null
-      controller.abort()
-      observer.current = null
-      running.current = false
-      if (mounted.current) {
-        if (discarded()) setMessage('')
-        setBusy(false)
+      if (!controller.signal.aborted) {
+        currentTask.current = null
+        controller.abort()
+        observer.current = null
+        running.current = false
+        if (mounted.current) {
+          if (discarded()) setMessage('')
+          setTracking(false)
+          setBusy(false)
+        }
       }
     }
   }, [sessionId])
@@ -111,7 +127,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
   useEffect(() => {
     mounted.current = true
     const unsubscribe = window.novaSftp?.onProgress((event) => {
-      if (event.id === sessionId && running.current && currentTask.current === event.taskId) { setProgress(event); setMessage('正在传输…') }
+      if (event.id === sessionId && currentTask.current && currentTask.current === event.taskId) { setProgress(event); setMessage('正在传输…') }
     })
     return () => { mounted.current = false; unsubscribe?.(); if (observer.current) observer.current.abort(); else if (running.current) void window.novaSftp?.cancel(sessionId).catch(() => {}) }
   }, [sessionId])
@@ -132,6 +148,11 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
     else followVersion.current += 1
   }
   const folder = async (direction: 'upload' | 'download', path: string) => {
+    observer.current?.abort()
+    observer.current = null
+    currentTask.current = null
+    setTracking(false)
+    setProgress(null)
     setBusy(true)
     setMessage('正在处理目录…')
     setError('')
@@ -324,12 +345,12 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
         <div className="flex shrink-0 flex-col gap-1.5 border-t bg-muted/30 px-3 py-2" role="status" aria-live="polite">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="min-w-0 flex-1 truncate text-muted-foreground" title={message}>{message}</span>
-            {busy && progress && (
+            {tracking && progress && (
               <span className="shrink-0 font-mono tabular-nums text-muted-foreground" title={`${progress.transferred.toLocaleString()} / ${progress.total.toLocaleString()} B`}>
                 {formatFileSize(progress.transferred)} / {formatFileSize(progress.total)}
               </span>
             )}
-            {busy ? (
+            {busy || tracking ? (
               <Button size="xs" variant="outline" onClick={cancel}>取消操作</Button>
             ) : (
               <Button size="icon-xs" variant="ghost" aria-label="关闭状态提示" title="关闭状态提示" onClick={() => { setMessage(''); setProgress(null) }}>
@@ -337,7 +358,7 @@ export function SftpBrowser({ sessionId, label, active, connected, terminalDirec
               </Button>
             )}
           </div>
-          {busy && progress && (
+          {tracking && progress && (
             <Progress aria-label="文件传输进度" value={progress.total ? progress.transferred / progress.total * 100 : 0} />
           )}
         </div>

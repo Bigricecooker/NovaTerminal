@@ -218,7 +218,10 @@ export function createDesktopSessions(spawn: () => SessionProcess, deliver: (own
       catch { fail(id, '终端传输已关闭。'); return false }
     },
     target: (owner: number, id: string) => target(owned(owner, id)),
-    matching: (owner: number, identity: string) => [...sessions].find(([, current]) => current.owner === owner && target(current) === identity)?.[0],
+    matching: (owner: number, identity: string, preferred?: string) => {
+      const matches = [...sessions].filter(([, current]) => current.owner === owner && target(current) === identity)
+      return matches.find(([id]) => id === preferred)?.[0] ?? (matches.length === 1 ? matches[0]?.[0] : undefined)
+    },
     sftpAvailable: (owner: number, id: unknown) => {
       const current = owned(owner, id)
       if (!current.ssh || !current.ready || !current.worker) throw new Error('文件传输仅适用于已连接的 SSH 会话。')
