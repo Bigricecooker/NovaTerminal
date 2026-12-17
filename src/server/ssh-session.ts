@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto'
+import { connectSsh } from './ssh/connection.ts'
 import { StringDecoder } from 'node:string_decoder'
-import ssh2, { type ClientChannel, type ConnectConfig } from 'ssh2'
-import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, SSH_HANDSHAKE_TIMEOUT, SSH_START_TIMEOUT, type ClientMessage, type ServerMessage, type SshOptions } from '../shared/terminal-protocol.ts'
-import { hostKeyAlgorithm, type KnownHosts } from './known-hosts.ts'
+import ssh2, { type ClientChannel } from 'ssh2'
+import { HIGH_WATER, LOW_WATER, MAX_BUFFER, MAX_INPUT, type ClientMessage, type ServerMessage, type SshOptions } from '../shared/terminal-protocol.ts'
+import type { KnownHosts } from './known-hosts.ts'
 import { createSftpOperations } from './sftp.ts'
 import { createRemoteOperations } from './remote-ops.ts'
 import { runBoundedExec, type ActiveExec } from './ssh-exec.ts'
@@ -27,19 +27,14 @@ export function createSshSession(
   const files = createSftpOperations(client, sendSftp)
   const remoteOps = createRemoteOperations(client, sendRemote)
   let channel: ClientChannel | undefined
-  let keyboardPassword = options.auth.method === 'password' ? options.auth.password : undefined
-  let triedKeyboard = false
-  const interactiveError = '服务器要求交互式或多因素验证，当前版本暂不支持。'
   let finished = false
   let pending = 0
   let paused = false
   let lastAck = Date.now()
   let exitCode = 0
-  let verification: { algorithm: string; fingerprint: string; done: () => void } | undefined
   const stdoutDecoder = new StringDecoder('utf8')
   const stderrDecoder = new StringDecoder('utf8')
 
-  let phaseTimer: ReturnType<typeof setTimeout> | undefined
   let closing: Promise<void> | undefined
   let probeUnsupported = false
   let probeQueued = false
@@ -70,13 +65,11 @@ export function createSshSession(
   const close = (): Promise<void> => {
     if (closing) return closing
     finished = true
-    keyboardPassword = undefined
+    connection.stop()
     probeQueued = false
     clearProbe()
     remoteOps.close()
-    clearTimeout(phaseTimer)
     clearInterval(watchdog)
-    verification = undefined
     closing = files.close().finally(() => { channel?.destroy(); client.destroy() })
     return closing
   }
@@ -104,75 +97,11 @@ export function createSshSession(
   }, 5_000)
   watchdog.unref()
 
-  const config: ConnectConfig = {
-    host, port, username,
-    readyTimeout: SSH_START_TIMEOUT, keepaliveInterval: 15_000, keepaliveCountMax: 3,
-    hostVerifier: (key: Buffer, callback: (trusted: boolean) => void) => {
-      clearTimeout(phaseTimer)
-      const trusted = () => {
-        if (!channel) phaseTimer = setTimeout(() => fail('SSH 认证或打开终端超时，请检查服务器状态。'), SSH_HANDSHAKE_TIMEOUT)
-        callback(true)
-      }
-      const algorithm = hostKeyAlgorithm(key)
-      if (!algorithm) { fail('服务器主机密钥格式无效，连接已阻止。'); return }
-      const fingerprint = `SHA256:${createHash('sha256').update(key).digest('base64').replace(/=+$/, '')}`
-      void knownHosts.lookup(host, port, algorithm).then((previous) => {
-        if (finished) return
-        if (previous === fingerprint) { trusted(); return }
-        if (previous !== null) {
-          fail(`SSH 主机指纹已变化，连接已阻止。已记录：${previous}；当前：${fingerprint}。请联系服务器管理员核实。`)
-          return
-        }
-        verification = { algorithm, fingerprint, done: trusted }
-        send({ type: 'host-key', host, port, fingerprint })
-      }).catch(() => fail('无法读取 SSH 主机指纹记录，连接已阻止。'))
-    },
-    ...(options.auth.method === 'password'
-      ? {
-          password: options.auth.password, tryKeyboard: true,
-          authHandler(methods, partial) {
-            if (!methods) return 'password'
-            if (partial) { fail(interactiveError); return false }
-            if (!triedKeyboard && methods.includes('keyboard-interactive')) {
-              triedKeyboard = true
-              return 'keyboard-interactive'
-            }
-            return false
-          },
-        }
-      : { privateKey: options.auth.privateKey, passphrase: options.auth.passphrase, authHandler: ['publickey'] }),
-  }
-
-  client.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
-    const prompt = prompts[0]
-    if (!finished && keyboardPassword !== undefined && prompts.length === 1 && prompt?.echo === false
-      && /^(?:password:|密码：)$/i.test(prompt.prompt.trim())) {
-      const secret = keyboardPassword
-      keyboardPassword = undefined
-      finish([secret])
-      return
-    }
-    finish([])
-    fail(interactiveError)
-  })
-  client.on('error', (error: Error & { level?: string }) => {
-    fail(error.level === 'client-authentication'
-      ? 'SSH 认证失败，请检查用户名、密码或私钥。'
-      : 'SSH 连接失败，请检查主机、端口、网络及服务器配置。')
-  })
-  client.on('close', () => {
-    if (!finished) fail('SSH 连接已断开。')
-  })
-  client.on('ready', () => {
-    // Do not retain authentication material in our connection configuration.
-    keyboardPassword = undefined
-    delete config.password
-    delete config.privateKey
-    delete config.passphrase
+  const connection = connectSsh(client, options, knownHosts, send, fail, () => {
     client.shell({ term: 'xterm-256color', cols, rows }, (error, stream) => {
       if (finished) { stream?.destroy(); return }
       if (error) { fail('服务器无法打开交互式 SSH 终端。'); return }
-      clearTimeout(phaseTimer)
+      connection.started()
       channel = stream
       send({ type: 'ready', shell: `${username}@${host}:${port}` })
       stream.on('data', (data: Buffer) => output(stdoutDecoder.write(data)))
@@ -188,14 +117,6 @@ export function createSshSession(
         send({ type: 'exit', code: exitCode })
       })
     })
-  })
-
-  // Start on the next microtask so the owner has installed its cleanup handle.
-  queueMicrotask(() => {
-    if (finished) return
-    phaseTimer = setTimeout(() => fail('SSH 连接超时，请检查主机、端口和网络。'), SSH_HANDSHAKE_TIMEOUT)
-    try { client.connect(config) }
-    catch { fail('无法启动 SSH 连接，请检查私钥格式及连接参数。') }
   })
 
   return {
@@ -217,13 +138,7 @@ export function createSshSession(
     handle: (message: Exclude<ClientMessage, InputMessage>) => {
       if (finished) return
       if (message.type === 'host-key-response') {
-        const request = verification
-        if (!request || request.fingerprint !== message.fingerprint) { fail('SSH 主机指纹确认无效。'); return }
-        verification = undefined
-        if (!message.accept) { fail('已拒绝 SSH 主机指纹，连接已取消。'); return }
-        void knownHosts.trust(host, port, request.fingerprint, request.algorithm).then(() => {
-          if (!finished) request.done()
-        }).catch(() => fail('无法安全保存主机指纹，连接已阻止。'))
+        connection.confirm(message)
         return
       }
       if (!channel) { fail('SSH 尚未连接，无法发送终端操作。'); return }
